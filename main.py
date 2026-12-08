@@ -14,11 +14,13 @@ MODEL = os.getenv("LLM_MODEL", "nvidia/nemotron-3-ultra-550b-a55b")
 FAST = os.getenv("LLM_FAST_MODEL", MODEL)
 EMB = os.getenv("EMBED_MODEL", "nvidia/nemotron-3.5-embed-1b")
 EMB_DIM = int(os.getenv("EMBED_DIM", "1024"))   # 128-2048 for this model; 0 = model default
-SIG = f"{EMB}:{EMB_DIM}"   # vectors from a different model or size are never mixed
+RERANK = os.getenv("RERANK", "1") == "1"
+RERANK_MODEL = os.getenv("RERANK_MODEL", "nvidia/nemotron-3.5-rerank-1b")
+SIG = f"{EMB}:{EMB_DIM}:t"   # vectors from a different model or size are never mixed
 MIN_COSINE = float(os.getenv("MIN_COSINE", "0.30"))
 THINK = os.getenv("NVIDIA_THINKING", "0") == "1"
 MAX_FILE = int(float(os.getenv("MAX_FILE_MB", "50")) * 1048576)         # largest single file a user may add
-MAX_ACCOUNT = int(float(os.getenv("MAX_ACCOUNT_MB", "50")) * 1048576)   # total stored data per account
+MAX_ACCOUNT = int(float(os.getenv("MAX_ACCOUNT_MB", "50")) * 1048576)   # total size of uploaded files per account (the index may use up to 3x this)
 mb = lambda b: f"{b / 1048576:.1f} MB"
 RURL = os.getenv("UPSTASH_REDIS_REST_URL") or os.getenv("KV_REST_API_URL")
 RTOK = os.getenv("UPSTASH_REDIS_REST_TOKEN") or os.getenv("KV_REST_API_TOKEN")
@@ -61,11 +63,15 @@ def health_check():
     except HTTPException as e: out["redis"] = str(e.detail)[:120]
     try: embed(["ping"], "query"); out["embeddings"] = "ok"
     except HTTPException as e: out["embeddings"] = str(e.detail)[:200]
+    try:
+        rerank("ping", [{"text": "alpha"}, {"text": "beta"}], strict=True); out["rerank"] = "ok" if RERANK else "off"
+    except Exception as e: out["rerank"] = f"unavailable ({type(e).__name__}); search still works without it"
     return out
 api = APIRouter(prefix="/api", dependencies=[Depends(auth)])
 client = OpenAI(base_url="https://integrate.api.nvidia.com/v1", api_key=os.getenv("NVIDIA_API_KEY", ""), timeout=50)
 now = lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
-tok = lambda t: re.findall(r"\w+", t.lower())
+STOP = set("a an the of and or to in on for with is are was were be been being what which who whom how why when where does do did this that these those it its as by at from can into than then there their they you your we our about between".split())
+tok = lambda t: [w for w in re.findall(r"\w+", t.lower()) if w not in STOP]
 
 # ---------- storage (Upstash Redis over REST) ----------
 def R(*cmds):
@@ -105,33 +111,84 @@ def load():
 def bump(): R(["INCR", k("ver")])
 
 # ---------- embeddings & ingestion ----------
+def clean(t):
+    t = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffe\uffff]", " ", t).encode("utf-8", "ignore").decode("utf-8", "ignore")
+    return re.sub(r"[ \t]+", " ", t).strip()[:6000] or "."
+
 def embed(texts, kind):
     out = []
-    for i in range(0, len(texts), 32):
+    for i in range(0, len(texts), 16):
         try:
-            r = client.embeddings.create(model=EMB, input=texts[i:i + 32], encoding_format="float",
-                                         extra_body={"input_type": kind, "truncate": "END", **({"dimensions": EMB_DIM} if EMB_DIM else {})})
+            r = client.embeddings.create(model=EMB, input=[clean(t) for t in texts[i:i + 16]], encoding_format="float",
+                                         extra_body={"input_type": kind})
         except Exception as e:
-            if getattr(e, "status_code", None) in (404, 410):
+            code = getattr(e, "status_code", None)
+            if code in (404, 410):
                 raise HTTPException(502, f"The embedding model '{EMB}' is no longer available from NVIDIA. Set the EMBED_MODEL environment variable to a current embedding model.")
-            raise HTTPException(502, f"Embedding error: {e}")
+            raise HTTPException(502, f"Embedding error ({code or 'network'}): {str(e)[:300]}")
         out += [d.embedding for d in r.data]
     v = np.array(out, dtype="float32")
+    if EMB_DIM and v.shape[1] > EMB_DIM: v = v[:, :EMB_DIM]   # the model supports shortening vectors from the end
     return v / np.linalg.norm(v, axis=1, keepdims=True)
 
-def chunk(text, size=800, overlap_sents=1):
-    sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n{2,}", re.sub(r"[ \t]+", " ", text)) if s.strip()]
-    sents = [s[i:i + size] for s in sents for i in range(0, len(s), size)]
-    out, cur = [], []
-    for s in sents:
-        if cur and sum(len(x) for x in cur) + len(s) > size:
-            out.append(" ".join(cur)); cur = cur[-overlap_sents:]
-        cur.append(s)
-    if cur: out.append(" ".join(cur))
-    return [c for c in out if len(c) > 60]
+HEADING = re.compile(r"^(?:\d+(?:\.\d+)*\.?\s+\S.{0,80}|[A-Z0-9][A-Z0-9 ,&()/:\u2013\-]{3,70})$")
+
+def cut(s, size):
+    """Split an over-long line at spaces instead of in the middle of a word."""
+    out = []
+    while len(s) > size:
+        i = s.rfind(" ", 0, size)
+        i = i if i > size * 0.5 else size
+        out.append(s[:i].strip()); s = s[i:].strip()
+    return out + [s] if s else out
+
+def chunk(text, size=1000):
+    """Structure-aware passages: lines and sentences stay whole, each passage carries its section heading."""
+    units, heading, lines = [], "", []
+    for line in re.sub(r"[ \t]+", " ", text).split("\n"):
+        line = line.strip()
+        if not line: continue
+        if lines and line[0].islower() and not lines[-1].endswith((".", "!", "?", ":", ";")): lines[-1] += " " + line   # re-join wrapped lines
+        else: lines.append(line)
+    for line in lines:
+        if len(line) <= 90 and not line.endswith((".", ",", ";", ":")) and HEADING.match(line):
+            heading = line
+            continue
+        for sent in re.split(r"(?<=[.!?])\s+", line):
+            units += [(piece, heading) for piece in cut(sent, size)]
+    out, cur, h = [], [], ""
+    def flush():
+        body = "\n".join(cur)
+        if len(body) > 25: out.append(f"{h}\n{body}" if h else body)
+    for u, uh in units:
+        if cur and (uh != h or sum(len(x) + 1 for x in cur) + len(u) > size):   # never mix two sections in one passage
+            flush()
+            cur = cur[-1:] if len(cur[-1]) <= size * 0.25 and uh == h else []
+        if not cur: h = uh
+        cur.append(u)
+    if cur: flush()
+    return out
 
 # ---------- retrieval & LLM ----------
-def retrieve(query, k=6, doc_ids=None):
+def jaccard(a, b):
+    A, B = set(tok(a)), set(tok(b))
+    return len(A & B) / max(1, len(A | B))
+
+def rerank(query, items, strict=False):
+    """Re-score candidates with the hosted reranker. Any failure keeps the original order."""
+    if not RERANK or len(items) < 2: return items
+    try:
+        req = urllib.request.Request(f"https://ai.api.nvidia.com/v1/retrieval/{RERANK_MODEL}/reranking",
+            json.dumps({"model": RERANK_MODEL, "query": {"text": clean(query)[:1000]}, "passages": [{"text": clean(c["text"])} for c in items], "truncate": "END"}).encode(),
+            {"Authorization": f"Bearer {os.getenv('NVIDIA_API_KEY', '')}", "Content-Type": "application/json", "Accept": "application/json"})
+        rows = sorted(json.load(urllib.request.urlopen(req, timeout=12))["rankings"], key=lambda r: -r["logit"])
+        return [{**items[r["index"]], "rr": float(r["logit"])} for r in rows]
+    except Exception:
+        if strict: raise
+        return items
+
+def retrieve(query, k=6, doc_ids=None, use_rerank=True):
+    """Hybrid search (meaning + keywords, rank-fused) -> optional rerank -> drop near-duplicates."""
     S = load()
     if S["M"] is None: return [], 0.0
     idx = [i for i, c in enumerate(S["chunks"]) if not doc_ids or c["doc"] in doc_ids]
@@ -139,9 +196,15 @@ def retrieve(query, k=6, doc_ids=None):
     cos = S["M"][idx] @ embed([query], "query")[0]
     kw = S["BM"].get_scores(tok(query))[idx]
     score = np.zeros(len(idx))
-    for arr in (cos, kw):
-        for rank, j in enumerate(np.argsort(-arr)): score[j] += 1 / (60 + rank)
-    return [{**S["chunks"][idx[j]], "cos": float(cos[j])} for j in np.argsort(-score)[:k]], float(cos.max())
+    for w, arr in ((1.0, cos), (0.7, kw)):
+        for rank, j in enumerate(np.argsort(-arr)[:40]): score[j] += w / (60 + rank)
+    pool = [{**S["chunks"][idx[j]], "cos": float(cos[j])} for j in np.argsort(-score)[:max(k * 3, 18)]]
+    if use_rerank: pool = rerank(query, pool)
+    out = []
+    for c in pool:
+        if all(jaccard(c["text"], o["text"]) < 0.8 for o in out): out.append(c)
+        if len(out) == k: break
+    return out, float(cos.max())
 
 def ctx_block(hits):
     d = load()["docs"]
@@ -240,9 +303,8 @@ def docs_now():
     flat = R(["HGETALL", k("docs")])[0] or []
     return {flat[i]: json.loads(flat[i + 1]) for i in range(0, len(flat), 2)}
 
-def used_bytes(): return sum(d.get("bytes", 0) for d in docs_now().values())
-
-def full_msg(used): return f"Storage limit reached: {mb(used)} of {mb(MAX_ACCOUNT)} used. Delete some files to free space."
+def used_files(): return sum(d.get("size", 0) for d in docs_now().values())
+def stored_bytes(): return sum(d.get("bytes", 0) for d in docs_now().values())
 
 class Start(BaseModel):
     name: str
@@ -258,8 +320,9 @@ def ingest_start(b: Start):
     name = b.name.strip()[:200]
     if not re.search(r"\.(pdf|docx|txt|md)$", name, re.I): raise HTTPException(400, "Supported files: PDF, DOCX, TXT, MD")
     if b.size > MAX_FILE: raise HTTPException(413, f"{name} is {mb(b.size)}. The limit is {mb(MAX_FILE)} per file.")
-    used = used_bytes()
-    if used >= MAX_ACCOUNT: raise HTTPException(413, full_msg(used))
+    used = used_files()
+    if used + b.size > MAX_ACCOUNT:
+        raise HTTPException(413, f"Not enough space: {name} is {mb(b.size)} and you have {mb(max(0, MAX_ACCOUNT - used))} left of {mb(MAX_ACCOUNT)}. Delete some files first.")
     did = uuid.uuid4().hex[:8]
     R(["HSET", k("docs"), did, json.dumps({"name": name, "chunks": 0, "parts": 0, "bytes": 0, "size": b.size, "added": now()})])
     return {"id": did}
@@ -279,8 +342,7 @@ def ingest_part(b: Part):
         vecs = embed([c for _, c in items], "passage")
         cs = [{"id": uuid.uuid4().hex[:8], "page": p, "text": c} for p, c in items]
         payload = json.dumps({"c": cs, "d": int(vecs.shape[1]), "m": SIG, "v": base64.b64encode(vecs.astype("float16").tobytes()).decode()})
-        used = used_bytes()
-        if used + len(payload) > MAX_ACCOUNT: raise HTTPException(413, full_msg(used))
+        if stored_bytes() + len(payload) > MAX_ACCOUNT * 3: raise HTTPException(413, "Index storage limit reached. Delete some files first.")
         R(["SET", k("chunks", b.id, m["parts"]), payload])
         m.update(parts=m["parts"] + 1, chunks=m["chunks"] + len(items), bytes=m["bytes"] + len(payload))
         R(["HSET", k("docs"), b.id, json.dumps(m)])
@@ -302,7 +364,7 @@ def drop_doc(did):
 
 @api.get("/usage")
 def usage():
-    used = sum(d.get("bytes", 0) for d in docs_now().values())
+    used = used_files()
     return {"used": used, "limit": MAX_ACCOUNT, "max_file": MAX_FILE, "label": f"{mb(used)} of {mb(MAX_ACCOUNT)} used"}
 
 @api.get("/docs")
@@ -324,14 +386,15 @@ def chat(req: Chat):
     if not load()["chunks"]: raise HTTPException(400, "Upload a document first.")
     sq = rewrite(req.question, req.history)
     hits, top = retrieve(sq, 6, req.doc_ids)
+    relevant = top >= MIN_COSINE or bool(hits and hits[0].get("rr", -99) > 0)
     rec = {"id": uuid.uuid4().hex[:8], "ts": now(), "q": req.question, "standalone": sq, "top_cos": round(top, 3), "n_hits": len(hits)}
-    if top < MIN_COSINE:
+    if not relevant:
         answer, rec["no_match"], hits = "I couldn't find anything about that in your documents. Try rephrasing, or upload material that covers it.", True, []
     else:
         ctx = ctx_block(hits)
         answer = ask("You are a precise study tutor. Answer ONLY using the numbered context passages. Cite every claim with the passage number in square brackets, like [1] or [2] (never a bare number). "
                      "Write formulas in LaTeX between $ ... $ (inline) or $$ ... $$ (display). Use Markdown tables with | separators when comparing items. "
-                     "If the context only partly answers, say what is missing. Never use outside knowledge. Be clear and well organised.",
+                     "Prefer the most specific passage; if passages disagree, say so. If the context only partly answers, say what is missing. Never use outside knowledge. Answer in the language of the question. Be clear and well organised.",
                      f"Context:\n{ctx}\n\nQuestion: {req.question}")
         rec["ctx"] = ctx[:1200]   # kept so the monitor can judge this answer on its next run
     rec.update(answer=answer, latency_ms=int((time.time() - t0) * 1000))
@@ -351,7 +414,7 @@ PROMPTS = {"summary": "Write a structured study summary with short headings and 
 @api.post("/study")
 def study(req: Study):
     if req.mode not in PROMPTS: raise HTTPException(400, "Unknown mode")
-    hits, _ = retrieve(req.topic or "main concepts, definitions and key facts", 14, req.doc_ids)
+    hits, _ = retrieve(req.topic or "main concepts, definitions and key facts", 14, req.doc_ids, use_rerank=bool(req.topic))
     if not hits: raise HTTPException(400, "Upload a document first.")
     return {"result": ask("You are a study assistant. Use ONLY the provided material.",
                           f"Material:\n{ctx_block(hits)}\n\nTask: {PROMPTS[req.mode]}" + (f" Focus on: {req.topic}" if req.topic else ""), 2500)}

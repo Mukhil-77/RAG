@@ -1601,11 +1601,12 @@
           body: JSON.stringify(b),
         });
       const LIM = { max_file: 50 * 1048576 };
+      const fmtSize = (b) => (!b ? "—" : b < 1048576 ? Math.max(1, Math.round(b / 1024)) + " KB" : (b / 1048576).toFixed(1) + " MB");
       function refreshUse() {
         fetch("/api/usage").then((r) => r.json()).then((j) => {
           if (!j.limit) return;
           LIM.max_file = j.max_file;
-          $("#use").textContent = j.label + " (storage)";
+          $("#use").textContent = j.label;
           $("#meterFill").style.width = Math.min(100, (j.used / j.limit) * 100) + "%";
         }).catch(() => {});
       }
@@ -1819,13 +1820,13 @@ ${
           (d) => {
             const e = ext(d.name),
               on = S.sel.has(d.id);
-            return `<div class="tr pr" data-open="${d.id}"><div class="fl"><div class="th" style="--c:${COL[e] || "#b5501f"}">${esc(e)}</div><div><span class="b5" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(d.name)}</span><small>Indexed and searchable</small></div></div><span><span class="pill" style="color:${COL[e] || "#b5501f"}">${esc(e)}</span></span><div>${d.chunks}${bar((d.chunks / mx) * 100, COL[e])}</div><span class="sub">${d.added.slice(0, 10)}</span><span>${on ? '<span class="pill g">In scope</span>' : '<span class="pill">All docs</span>'}</span><div style="display:flex;gap:6px;justify-content:flex-end"><button class="btn s ${on ? "k" : "g"}" data-sel="${d.id}">${on ? "✓ Selected" : "Use"}</button><button class="btn s g" data-del="${d.id}" aria-label="Delete ${esc(d.name)}">${ic("trash", 15)}</button></div></div>`;
+            return `<div class="tr pr" data-open="${d.id}"><div class="fl"><div class="th" style="--c:${COL[e] || "#b5501f"}">${esc(e)}</div><div><span class="b5" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(d.name)}</span><small>${fmtSize(d.size)} · indexed</small></div></div><span><span class="pill" style="color:${COL[e] || "#b5501f"}">${esc(e)}</span></span><div>${d.chunks}${bar((d.chunks / mx) * 100, COL[e])}</div><span class="sub">${d.added.slice(0, 10)}</span><span>${on ? '<span class="pill g">In scope</span>' : '<span class="pill">All docs</span>'}</span><div style="display:flex;gap:6px;justify-content:flex-end"><button class="btn s ${on ? "k" : "g"}" data-sel="${d.id}">${on ? "✓ Selected" : "Use"}</button><button class="btn s g" data-del="${d.id}" aria-label="Delete ${esc(d.name)}">${ic("trash", 15)}</button></div></div>`;
           },
         ).join("")}</div>`
       : `<div class="grid af">${L.map((d, i) => {
           const e = ext(d.name),
             on = S.sel.has(d.id);
-          return `<div class="card pc ${on ? "sel" : ""}" data-open="${d.id}" style="animation:in .5s ${i * 50}ms backwards"><div class="fl"><div class="th" style="--c:${COL[e] || "#b5501f"}">${esc(e)}</div><div><span class="b5" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(d.name)}</span><small class="sub">Added ${d.added.slice(0, 10)}</small></div></div><div style="margin:16px 0 4px;display:flex;justify-content:space-between"><span class="pill c">${d.chunks} passages</span><span class="sub">${on ? "In scope" : ""}</span></div>${bar((d.chunks / mx) * 100)}<div style="display:flex;gap:8px;margin-top:14px"><button class="btn s ${on ? "k" : "g"}" data-sel="${d.id}">${on ? "✓ Selected" : "Use in chat"}</button><button class="btn s g" data-del="${d.id}" aria-label="Delete ${esc(d.name)}">${ic("trash", 15)}</button></div></div>`;
+          return `<div class="card pc ${on ? "sel" : ""}" data-open="${d.id}" style="animation:in .5s ${i * 50}ms backwards"><div class="fl"><div class="th" style="--c:${COL[e] || "#b5501f"}">${esc(e)}</div><div><span class="b5" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(d.name)}</span><small class="sub">${fmtSize(d.size)} · Added ${d.added.slice(0, 10)}</small></div></div><div style="margin:16px 0 4px;display:flex;justify-content:space-between"><span class="pill c">${d.chunks} passages</span><span class="sub">${on ? "In scope" : ""}</span></div>${bar((d.chunks / mx) * 100)}<div style="display:flex;gap:8px;margin-top:14px"><button class="btn s ${on ? "k" : "g"}" data-sel="${d.id}">${on ? "✓ Selected" : "Use in chat"}</button><button class="btn s g" data-del="${d.id}" aria-label="Delete ${esc(d.name)}">${ic("trash", 15)}</button></div></div>`;
         }).join("")}</div>`
     : '<div class="card empty">No documents here yet. Drop a file above to begin.</div>'
 }`
@@ -2045,7 +2046,7 @@ ${C(
         const e = ext(d.name),
           on = S.sel.has(id);
         openD(
-          `<div class="ch"><div class="fl"><div class="th" style="--c:${COL[e] || "#b5501f"}">${e}</div><div><h3>${esc(d.name)}</h3><small>Added ${d.added.slice(0, 10)}</small></div></div><button class="ib" data-a="close" aria-label="Close">${ic("x")}</button></div><div class="dbody"><div class="grid" style="grid-template-columns:1fr 1fr"><div class="tile"><small>Passages</small><b>${d.chunks}</b></div><div class="tile"><small>Format</small><b>${e}</b></div></div><p class="sub" style="margin-top:16px">${on ? "This document is in your chat scope." : "Add it to your scope to ask questions about just this file."}</p></div><div class="dfoot"><button class="btn ${on ? "k" : ""}" data-sel="${id}" style="flex:1;justify-content:center">${on ? "✓ In scope" : "Use in chat"}</button><button class="btn g" data-del="${id}" aria-label="Delete">${ic("trash", 16)}</button></div>`,
+          `<div class="ch"><div class="fl"><div class="th" style="--c:${COL[e] || "#b5501f"}">${e}</div><div><h3>${esc(d.name)}</h3><small>${fmtSize(d.size)} · Added ${d.added.slice(0, 10)}</small></div></div><button class="ib" data-a="close" aria-label="Close">${ic("x")}</button></div><div class="dbody"><div class="grid" style="grid-template-columns:1fr 1fr"><div class="tile"><small>Passages</small><b>${d.chunks}</b></div><div class="tile"><small>Format</small><b>${e}</b></div></div><p class="sub" style="margin-top:16px">${on ? "This document is in your chat scope." : "Add it to your scope to ask questions about just this file."}</p></div><div class="dfoot"><button class="btn ${on ? "k" : ""}" data-sel="${id}" style="flex:1;justify-content:center">${on ? "✓ In scope" : "Use in chat"}</button><button class="btn g" data-del="${id}" aria-label="Delete">${ic("trash", 16)}</button></div>`,
         );
       }
       let pf = 0;
@@ -2398,6 +2399,22 @@ ${C(
         const b = document.querySelector("#drop b");
         if (b) b.textContent = msg;
       }
+      // Remove page numbers and lines that repeat on most pages (running headers and footers).
+      function cleanPages(pages) {
+        const key = (l) => l.trim().replace(/\d+/g, "#").toLowerCase();
+        const lines = pages.map((pg) => pg.t.split("\n"));
+        const n = pages.length, seen = new Map();
+        if (n >= 4) for (const ls of lines) for (const k of new Set(ls.map(key).filter((x) => x.length > 3 && x.length < 100))) seen.set(k, (seen.get(k) || 0) + 1);
+        return pages.map((pg, i) => ({
+          p: pg.p,
+          t: lines[i].filter((l) => {
+            const s = l.trim();
+            if (!s) return true;
+            if (/^(page\s*)?\d{1,4}(\s*(of|\/)\s*\d{1,4})?$/i.test(s)) return false;
+            return !(n >= 4 && (seen.get(key(l)) || 0) >= Math.max(4, n * 0.4));
+          }).join("\n"),
+        }));
+      }
       async function readPages(f) {
         const ext = f.name.split(".").pop().toLowerCase();
         if (ext === "txt" || ext === "md") return [{ p: 1, t: await f.text() }];
@@ -2415,9 +2432,9 @@ ${C(
           for (let i = 1; i <= pdf.numPages; i++) {
             if (i % 10 === 1) setUp(`Reading ${f.name}: page ${i} of ${pdf.numPages}`);
             const tc = await (await pdf.getPage(i)).getTextContent();
-            out.push({ p: i, t: tc.items.map((x) => x.str).join(" ") });
+            out.push({ p: i, t: tc.items.map((x) => x.str + (x.hasEOL ? "\n" : " ")).join("") });
           }
-          return out;
+          return cleanPages(out);
         }
         throw new Error("Unsupported file type. Use PDF, DOCX, TXT or MD.");
       }

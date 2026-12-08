@@ -22,10 +22,18 @@ Optional: `LLM_MODEL`, `LLM_FAST_MODEL`, `EMBED_MODEL`, `MIN_COSINE` (default 0.
 
 ## Uploads and limits
 - Files are read in the browser (PDF, DOCX, TXT, MD) and only the extracted text is sent to the server in small pieces, so large files are not blocked by request-size caps.
-- Per file: 50 MB (`MAX_FILE_MB`). Per account: 50 MB of stored data (`MAX_ACCOUNT_MB`), measured on the server as text plus vectors. The usage bar is in the account menu.
-- Embeddings use `nvidia/nemotron-3.5-embed-1b` (`EMBED_MODEL`, `EMBED_DIM`, default 1024). NVIDIA retires embedding models from time to time (an HTTP 410 means the model is gone), so set `EMBED_MODEL` to a current one if that happens, then re-upload documents. Documents embedded with a different model are skipped in search.
+- Per file: 50 MB (`MAX_FILE_MB`). Per account: 50 MB of uploaded files (`MAX_ACCOUNT_MB`). The usage bar in the account menu and each document's size use the original file size. The search index is allowed up to 3x the account limit.
 - Scanned PDFs have no text layer and need OCR first.
-- Open `/api/health` to check configuration, storage and embeddings.
+
+## How answers are found
+1. Text is read with its line breaks, page numbers and repeating headers/footers are removed, and it is cut into passages of up to ~1000 characters. Lines and sentences stay whole, passages never mix two sections, and each one carries its section heading (for example "4.5 YOLO").
+2. Search combines meaning (embeddings) and keywords (BM25), fused by rank.
+3. The top candidates are re-scored by NVIDIA's hosted reranker (`RERANK_MODEL`, set `RERANK=0` to disable; if it is unavailable search falls back automatically), near-duplicates are dropped, and the best 6 go to the model.
+4. If nothing is relevant the app says so instead of guessing. Answers cite passages as [1], [2].
+
+## Models
+- Embeddings: `nvidia/nemotron-3.5-embed-1b` (`EMBED_MODEL`), shortened to `EMBED_DIM` (default 1024). NVIDIA retires models from time to time (HTTP 410), so set `EMBED_MODEL` to a current one if that happens and re-upload documents.
+- Open `/api/health` to check configuration, storage, embeddings and the reranker.
 
 ## Run locally
 ```
