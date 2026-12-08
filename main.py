@@ -1,10 +1,12 @@
 """StudyRAG: stateless FastAPI with per-user accounts, Redis storage and hosted embeddings."""
 import base64, contextvars, hashlib, hmac, io, json, os, random, re, secrets, time, urllib.request, uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 import numpy as np
 from docx import Document
 from fastapi import APIRouter, Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi.responses import HTMLResponse, RedirectResponse
 from openai import OpenAI
 from pydantic import BaseModel
 from pypdf import PdfReader
@@ -317,6 +319,24 @@ def monitor_progress(): return {"running": False, "pct": 100, "step": "Complete"
 
 @api.post("/monitor/reindex")
 def monitor_reindex(): bump(); return {"ok": True}
+
+# ---------- app page (served only to signed-in users) ----------
+PAGES = Path(__file__).resolve().parent / "pages"
+NOSTORE = {"Cache-Control": "no-store"}
+
+@app.get("/")
+@app.get("/index.html")
+def home(request: Request):
+    if not SECRET or not verify(request.cookies.get("session", "")):
+        return RedirectResponse("/login.html", status_code=302, headers=NOSTORE)
+    return HTMLResponse((PAGES / "index.html").read_text(encoding="utf-8"), headers=NOSTORE)
+
+@app.get("/login")
+@app.get("/login.html")
+def login_page(request: Request):
+    if SECRET and verify(request.cookies.get("session", "")):
+        return RedirectResponse("/", status_code=302, headers=NOSTORE)
+    return HTMLResponse((PAGES / "login.html").read_text(encoding="utf-8"), headers=NOSTORE)
 
 # ---------- accounts & sessions ----------
 def pw_hash(pw, salt): return hashlib.scrypt(pw.encode(), salt=salt, n=2 ** 14, r=8, p=1, dklen=32).hex()

@@ -12,7 +12,7 @@ Multi-user document Q&A. Each person signs up, uploads their own files, and only
 Optional: `LLM_MODEL`, `LLM_FAST_MODEL`, `EMBED_MODEL`, `MIN_COSINE` (default 0.30), `NVIDIA_THINKING=1`.
 
 ## Pages and accounts
-- `/login.html` has Log in and Sign up tabs; `/` is the app and redirects to login when signed out.
+- `/login.html` has Log in and Sign up tabs. The pages live in `pages/` and are served by FastAPI itself; the app page is sent only after the session cookie is verified; signed-out visitors get a server redirect to login and never receive the page.
 - Passwords are hashed with scrypt. Sessions are signed, HTTP-only cookies valid for 7 days.
 - All data keys are prefixed with the user's id (`u:<id>:...`), so users cannot read each other's documents, vectors or logs.
 
@@ -23,3 +23,11 @@ Optional: `LLM_MODEL`, `LLM_FAST_MODEL`, `EMBED_MODEL`, `MIN_COSINE` (default 0.
 ## Limits
 - Per-file and per-account upload limits default to 50 MB each (`MAX_FILE_MB`, `MAX_ACCOUNT_MB`). The host may cap a single request body lower (about 4.5 MB on serverless platforms).
 - Scanned PDFs need OCR before upload.
+
+## Run locally
+```
+pip install -r requirements.txt
+uvicorn main:app --reload
+```
+Set the environment variables first. Open http://localhost:8000
+(the session cookie is marked secure; modern browsers still accept it on localhost).
