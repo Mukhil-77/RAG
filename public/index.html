@@ -1319,6 +1319,8 @@
           <div class="av">ME</div>
           <span><small id="hi">Hello</small>My study desk</span>
         </div>
+        <small id="use" style="opacity:.7"></small>
+        <button class="btn" onclick="logout()">Log out</button>
       </header>
       <div class="main">
         <aside class="side"><div class="rail" id="rail"></div></aside>
@@ -1566,10 +1568,13 @@
         try {
           r = await fetch(u, o);
         } catch {
-          throw new Error("Cannot reach the server. Is uvicorn running?");
+          throw new Error("Cannot reach the server. Check your connection.");
         }
         const j = await r.json().catch(() => ({}));
+        if (r.status === 401) { location.href = "/login.html"; throw new Error("Please sign in."); }
+        if (r.status === 413 && !j.detail) throw new Error("That file is too large to upload in one request.");
         if (!r.ok) throw new Error(j.detail || "Something went wrong");
+        if (/^\/api\/(upload|docs)/.test(u) && o && o.method) refreshUse();
         return j;
       }
       const post = (u, b) =>
@@ -1578,6 +1583,17 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(b),
         });
+      function refreshUse() {
+        fetch("/api/usage").then((r) => r.json()).then((j) => { if (j.label) document.getElementById("use").textContent = j.label; }).catch(() => {});
+      }
+      refreshUse();
+      async function logout() {
+        await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+        location.href = "/login.html";
+      }
+      fetch("/api/auth/me").then((r) => r.json()).then((j) => {
+        if (j.email) { $("#hi").textContent = j.email; document.querySelector(".av").textContent = j.email.slice(0, 2).toUpperCase(); }
+      }).catch(() => {});
       function toast(t) {
         const e = $("#toast");
         e.textContent = t;

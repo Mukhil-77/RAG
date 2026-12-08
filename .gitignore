@@ -1,0 +1,5 @@
+.env
+.env.local
+.vercel
+__pycache__/
+nvidia_key.txt

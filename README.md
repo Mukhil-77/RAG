@@ -1,24 +1,25 @@
 # StudyRAG
 
-Upload PDFs, DOCX, TXT or MD files, ask questions with cited answers, and generate summaries, quizzes and flashcards.
+Multi-user document Q&A. Each person signs up, uploads their own files, and only ever sees their own data.
 
-## Run
-```bash
-python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-export NVIDIA_API_KEY=nvapi-...                     # Windows: set NVIDIA_API_KEY=...
-uvicorn main:app --reload
-```
-Open http://localhost:8000 (the UI lives in `static/index.html`)
+## Environment variables
+| Name | Purpose |
+|---|---|
+| `NVIDIA_API_KEY` | LLM + embeddings (nvapi-...) |
+| `AUTH_SECRET` | Long random string that signs login cookies. Generate: `python -c "import secrets;print(secrets.token_hex(32))"` |
+| `KV_REST_API_URL`, `KV_REST_API_TOKEN` | Upstash Redis REST credentials (or `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN`) |
 
-## How it works
-1. **Ingest**: text is extracted per page, split into ~900-character overlapping chunks, and embedded locally (fastembed BGE model on Python <= 3.13; on 3.14+ a built-in lightweight embedder is used automatically).
-2. **Retrieve**: your question is embedded and the closest chunks are found by cosine similarity.
-3. **Generate**: the LLM (NVIDIA Nemotron) answers only from those chunks and cites them as [1], [2]...
+Optional: `LLM_MODEL`, `LLM_FAST_MODEL`, `EMBED_MODEL`, `MIN_COSINE` (default 0.30), `NVIDIA_THINKING=1`.
 
-Data is saved in `data/store.json`. Set `LLM_MODEL` to change the model, `NVIDIA_THINKING=1` for deeper (slower) reasoning.
-Scanned PDFs (images only) need OCR first.
+## Pages and accounts
+- `/login.html` has Log in and Sign up tabs; `/` is the app and redirects to login when signed out.
+- Passwords are hashed with scrypt. Sessions are signed, HTTP-only cookies valid for 7 days.
+- All data keys are prefixed with the user's id (`u:<id>:...`), so users cannot read each other's documents, vectors or logs.
 
-- **Retrieval**: sentence-aware chunks, hybrid search (embeddings + BM25 keywords), BGE query prefix, follow-up question rewriting, and a relevance threshold so the app says "not found" instead of guessing.
-- **Monitor tab**: an agent runs every 5 minutes (and on demand). It runs retrieval self-tests, scores live answers for faithfulness and relevance, checks index health, auto-rebuilds a broken index, raises alerts, and writes a diagnosis.
-- Re-upload old documents or click "Rebuild index" after upgrading.
+## Deleting data
+- Delete any uploaded file from the Documents list in the app (removes its text and vectors).
+- `DELETE /api/auth/account` removes the account and everything it owns.
+
+## Limits
+- Per-file and per-account upload limits default to 50 MB each (`MAX_FILE_MB`, `MAX_ACCOUNT_MB`). The host may cap a single request body lower (about 4.5 MB on serverless platforms).
+- Scanned PDFs need OCR before upload.

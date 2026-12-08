@@ -1,8 +1,6 @@
 fastapi
-uvicorn[standard]
 python-multipart
 openai
-fastembed; python_version < "3.14"
 numpy
 pypdf
 python-docx

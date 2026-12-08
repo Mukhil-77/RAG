@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StudyRAG · Sign in</title>
+<style>
+  :root{--bg:#f5f3ee;--card:#fff;--ink:#1d1d1b;--mute:#6b6a66;--line:#dcd8cf;--acc:#b5501f;--accink:#fff;--err:#b3261e}
+  @media (prefers-color-scheme:dark){:root{--bg:#141412;--card:#1f1f1c;--ink:#eeece6;--mute:#9a988f;--line:#34332e;--acc:#e07b45;--accink:#1a1a17;--err:#f2867e}}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;padding:20px}
+  .card{width:100%;max-width:380px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:28px}
+  .logo{display:flex;align-items:center;gap:10px;margin-bottom:18px}
+  .logo i{font-style:normal;color:var(--acc);font-size:24px}
+  .logo b{font-size:19px}.logo small{display:block;color:var(--mute);font-size:12px}
+  .tabs{display:flex;gap:4px;background:var(--bg);padding:4px;border-radius:10px;margin-bottom:18px}
+  .tabs button{flex:1;border:0;background:none;color:var(--mute);padding:8px;border-radius:7px;font:inherit;font-weight:600;cursor:pointer}
+  .tabs button.on{background:var(--card);color:var(--ink);box-shadow:0 0 0 1px var(--line)}
+  label{display:block;font-size:13px;color:var(--mute);margin:12px 0 4px}
+  input{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit}
+  input:focus{outline:2px solid var(--acc);outline-offset:1px}
+  .go{width:100%;margin-top:18px;padding:11px;border:0;border-radius:8px;background:var(--acc);color:var(--accink);font:inherit;font-weight:700;cursor:pointer}
+  .go:disabled{opacity:.6;cursor:wait}
+  #msg{min-height:20px;margin-top:12px;font-size:13px;color:var(--err)}
+  .hint{font-size:12px;color:var(--mute);margin-top:4px}
+</style>
+</head>
+<body>
+<main class="card">
+  <div class="logo"><i>◆</i><div><b>StudyRAG</b><small>Your private knowledge workspace</small></div></div>
+  <div class="tabs" role="tablist">
+    <button id="t-login" class="on" type="button">Log in</button>
+    <button id="t-signup" type="button">Sign up</button>
+  </div>
+  <div>
+    <label for="email">Email</label>
+    <input id="email" type="email" autocomplete="email" placeholder="you@example.com">
+    <label for="pw">Password</label>
+    <input id="pw" type="password" autocomplete="current-password">
+    <div class="hint" id="hint" hidden>At least 8 characters.</div>
+    <button class="go" id="go" type="button">Log in</button>
+    <div id="msg" role="alert"></div>
+  </div>
+</main>
+<script>
+  let mode = "login";
+  const $ = (id) => document.getElementById(id);
+  function setMode(m) {
+    mode = m;
+    $("t-login").classList.toggle("on", m === "login");
+    $("t-signup").classList.toggle("on", m === "signup");
+    $("go").textContent = m === "login" ? "Log in" : "Create account";
+    $("hint").hidden = m === "login";
+    $("pw").autocomplete = m === "login" ? "current-password" : "new-password";
+    $("msg").textContent = "";
+  }
+  async function submit() {
+    $("msg").textContent = "";
+    $("go").disabled = true;
+    try {
+      const r = await fetch("/api/auth/" + mode, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: $("email").value, password: $("pw").value }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.detail || "Something went wrong");
+      location.href = "/";
+    } catch (e) {
+      $("msg").textContent = e.message;
+    } finally {
+      $("go").disabled = false;
+    }
+  }
+  $("t-login").onclick = () => setMode("login");
+  $("t-signup").onclick = () => setMode("signup");
+  $("go").onclick = submit;
+  document.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
+  fetch("/api/auth/me").then((r) => { if (r.ok) location.href = "/"; }).catch(() => {});
+</script>
+</body>
+</html>
