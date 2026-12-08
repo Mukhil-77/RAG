@@ -1591,7 +1591,7 @@
         await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
         location.href = "/login.html";
       }
-      fetch("/api/auth/me").then((r) => r.json()).then((j) => {
+      fetch("/api/auth/me").then((r) => { if (r.status === 401) location.replace("/login.html"); return r.json(); }).then((j) => {
         if (j.email) { $("#hi").textContent = j.email; document.querySelector(".av").textContent = j.email.slice(0, 2).toUpperCase(); }
       }).catch(() => {});
       function toast(t) {
