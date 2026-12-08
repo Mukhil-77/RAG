@@ -12,8 +12,9 @@ from rank_bm25 import BM25Okapi
 
 MODEL = os.getenv("LLM_MODEL", "nvidia/nemotron-3-ultra-550b-a55b")
 FAST = os.getenv("LLM_FAST_MODEL", MODEL)
-EMB = os.getenv("EMBED_MODEL", "nvidia/llama-3.2-nv-embedqa-1b-v2")
-EMB_DIM = int(os.getenv("EMBED_DIM", "1024"))   # 0 = model default
+EMB = os.getenv("EMBED_MODEL", "nvidia/nemotron-3.5-embed-1b")
+EMB_DIM = int(os.getenv("EMBED_DIM", "1024"))   # 128-2048 for this model; 0 = model default
+SIG = f"{EMB}:{EMB_DIM}"   # vectors from a different model or size are never mixed
 MIN_COSINE = float(os.getenv("MIN_COSINE", "0.30"))
 THINK = os.getenv("NVIDIA_THINKING", "0") == "1"
 MAX_FILE = int(float(os.getenv("MAX_FILE_MB", "50")) * 1048576)         # largest single file a user may add
@@ -55,7 +56,7 @@ async def unhandled(request: Request, exc: Exception):
 @app.get("/api/health")
 def health_check():
     """Public setup check: reports which pieces are configured and reachable (no secrets)."""
-    out = {"auth_secret": bool(SECRET), "nvidia_key": bool(os.getenv("NVIDIA_API_KEY")), "redis_configured": bool(RURL and RTOK)}
+    out = {"embed_model": EMB, "embed_dim": EMB_DIM or "default", "auth_secret": bool(SECRET), "nvidia_key": bool(os.getenv("NVIDIA_API_KEY")), "redis_configured": bool(RURL and RTOK)}
     try: R(["PING"]); out["redis"] = "ok"
     except HTTPException as e: out["redis"] = str(e.detail)[:120]
     try: embed(["ping"], "query"); out["embeddings"] = "ok"
@@ -94,6 +95,7 @@ def load():
     for (d, n), p in zip(keys, parts):
         if not p: continue
         p = json.loads(p)
+        if p.get("m") != SIG: continue   # embedded with a different model: skip instead of mixing
         vecs.append(np.frombuffer(base64.b64decode(p["v"]), dtype="float16").reshape(-1, p["d"]).astype("float32"))
         chunks += [{**x, "doc": d} for x in p["c"]]
     c.update(ver=ver, docs=docs, chunks=chunks, M=np.vstack(vecs) if vecs else None,
@@ -110,6 +112,8 @@ def embed(texts, kind):
             r = client.embeddings.create(model=EMB, input=texts[i:i + 32], encoding_format="float",
                                          extra_body={"input_type": kind, "truncate": "END", **({"dimensions": EMB_DIM} if EMB_DIM else {})})
         except Exception as e:
+            if getattr(e, "status_code", None) in (404, 410):
+                raise HTTPException(502, f"The embedding model '{EMB}' is no longer available from NVIDIA. Set the EMBED_MODEL environment variable to a current embedding model.")
             raise HTTPException(502, f"Embedding error: {e}")
         out += [d.embedding for d in r.data]
     v = np.array(out, dtype="float32")
@@ -274,7 +278,7 @@ def ingest_part(b: Part):
     if items:
         vecs = embed([c for _, c in items], "passage")
         cs = [{"id": uuid.uuid4().hex[:8], "page": p, "text": c} for p, c in items]
-        payload = json.dumps({"c": cs, "d": int(vecs.shape[1]), "v": base64.b64encode(vecs.astype("float16").tobytes()).decode()})
+        payload = json.dumps({"c": cs, "d": int(vecs.shape[1]), "m": SIG, "v": base64.b64encode(vecs.astype("float16").tobytes()).decode()})
         used = used_bytes()
         if used + len(payload) > MAX_ACCOUNT: raise HTTPException(413, full_msg(used))
         R(["SET", k("chunks", b.id, m["parts"]), payload])

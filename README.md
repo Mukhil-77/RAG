@@ -23,7 +23,7 @@ Optional: `LLM_MODEL`, `LLM_FAST_MODEL`, `EMBED_MODEL`, `MIN_COSINE` (default 0.
 ## Uploads and limits
 - Files are read in the browser (PDF, DOCX, TXT, MD) and only the extracted text is sent to the server in small pieces, so large files are not blocked by request-size caps.
 - Per file: 50 MB (`MAX_FILE_MB`). Per account: 50 MB of stored data (`MAX_ACCOUNT_MB`), measured on the server as text plus vectors. The usage bar is in the account menu.
-- Embeddings use `nvidia/llama-3.2-nv-embedqa-1b-v2` (`EMBED_MODEL`, `EMBED_DIM`, default 1024; set `EMBED_DIM=0` if your endpoint rejects the dimensions option).
+- Embeddings use `nvidia/nemotron-3.5-embed-1b` (`EMBED_MODEL`, `EMBED_DIM`, default 1024). NVIDIA retires embedding models from time to time (an HTTP 410 means the model is gone), so set `EMBED_MODEL` to a current one if that happens, then re-upload documents. Documents embedded with a different model are skipped in search.
 - Scanned PDFs have no text layer and need OCR first.
 - Open `/api/health` to check configuration, storage and embeddings.
 
