@@ -1,24 +1,23 @@
 """StudyRAG: stateless FastAPI with per-user accounts, Redis storage and hosted embeddings."""
-import base64, contextvars, hashlib, hmac, io, json, os, random, re, secrets, time, urllib.request, uuid
+import base64, contextvars, hashlib, hmac, json, os, random, re, secrets, time, urllib.request, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
-from docx import Document
-from fastapi import APIRouter, Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from openai import OpenAI
 from pydantic import BaseModel
-from pypdf import PdfReader
 from rank_bm25 import BM25Okapi
 
 MODEL = os.getenv("LLM_MODEL", "nvidia/nemotron-3-ultra-550b-a55b")
 FAST = os.getenv("LLM_FAST_MODEL", MODEL)
-EMB = os.getenv("EMBED_MODEL", "nvidia/nv-embedqa-e5-v5")
+EMB = os.getenv("EMBED_MODEL", "nvidia/llama-3.2-nv-embedqa-1b-v2")
+EMB_DIM = int(os.getenv("EMBED_DIM", "1024"))   # 0 = model default
 MIN_COSINE = float(os.getenv("MIN_COSINE", "0.30"))
 THINK = os.getenv("NVIDIA_THINKING", "0") == "1"
-MAX_FILE = int(float(os.getenv("MAX_FILE_MB", "50")) * 1048576)         # largest single upload
-MAX_ACCOUNT = int(float(os.getenv("MAX_ACCOUNT_MB", "50")) * 1048576)   # total uploaded size per account
+MAX_FILE = int(float(os.getenv("MAX_FILE_MB", "50")) * 1048576)         # largest single file a user may add
+MAX_ACCOUNT = int(float(os.getenv("MAX_ACCOUNT_MB", "50")) * 1048576)   # total stored data per account
 mb = lambda b: f"{b / 1048576:.1f} MB"
 RURL = os.getenv("UPSTASH_REDIS_REST_URL") or os.getenv("KV_REST_API_URL")
 RTOK = os.getenv("UPSTASH_REDIS_REST_TOKEN") or os.getenv("KV_REST_API_TOKEN")
@@ -47,6 +46,21 @@ async def auth(request: Request):
     return uid
 
 app = FastAPI(title="StudyRAG")
+
+@app.exception_handler(Exception)
+async def unhandled(request: Request, exc: Exception):
+    import traceback; traceback.print_exc()
+    return JSONResponse({"detail": f"Server error: {type(exc).__name__}: {str(exc)[:200]}"}, status_code=500)
+
+@app.get("/api/health")
+def health_check():
+    """Public setup check: reports which pieces are configured and reachable (no secrets)."""
+    out = {"auth_secret": bool(SECRET), "nvidia_key": bool(os.getenv("NVIDIA_API_KEY")), "redis_configured": bool(RURL and RTOK)}
+    try: R(["PING"]); out["redis"] = "ok"
+    except HTTPException as e: out["redis"] = str(e.detail)[:120]
+    try: embed(["ping"], "query"); out["embeddings"] = "ok"
+    except HTTPException as e: out["embeddings"] = str(e.detail)[:200]
+    return out
 api = APIRouter(prefix="/api", dependencies=[Depends(auth)])
 client = OpenAI(base_url="https://integrate.api.nvidia.com/v1", api_key=os.getenv("NVIDIA_API_KEY", ""), timeout=50)
 now = lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -94,25 +108,16 @@ def embed(texts, kind):
     for i in range(0, len(texts), 32):
         try:
             r = client.embeddings.create(model=EMB, input=texts[i:i + 32], encoding_format="float",
-                                         extra_body={"input_type": kind, "truncate": "END"})
+                                         extra_body={"input_type": kind, "truncate": "END", **({"dimensions": EMB_DIM} if EMB_DIM else {})})
         except Exception as e:
             raise HTTPException(502, f"Embedding error: {e}")
         out += [d.embedding for d in r.data]
     v = np.array(out, dtype="float32")
     return v / np.linalg.norm(v, axis=1, keepdims=True)
 
-def extract(name, raw):
-    ext = name.lower().rsplit(".", 1)[-1]
-    if ext == "pdf":
-        return [(i + 1, p.extract_text() or "") for i, p in enumerate(PdfReader(io.BytesIO(raw)).pages)]
-    if ext == "docx":
-        return [(1, "\n".join(p.text for p in Document(io.BytesIO(raw)).paragraphs))]
-    if ext in ("txt", "md"):
-        return [(1, raw.decode("utf-8", "ignore"))]
-    raise HTTPException(400, "Supported files: PDF, DOCX, TXT, MD")
-
 def chunk(text, size=800, overlap_sents=1):
     sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n{2,}", re.sub(r"[ \t]+", " ", text)) if s.strip()]
+    sents = [s[i:i + size] for s in sents for i in range(0, len(s), size)]
     out, cur = [], []
     for s in sents:
         if cur and sum(len(x) for x in cur) + len(s) > size:
@@ -227,38 +232,81 @@ def agent_cycle(diagnose=False):
     R(["SET", k("agent"), json.dumps(st)]); return st
 
 # ---------- API ----------
-@api.post("/upload")
-async def upload(files: list[UploadFile] = File(...)):
-    added, used = [], sum(d.get("size", 0) for d in load()["docs"].values())
-    for f in files:
-        raw = await f.read()
-        if len(raw) > MAX_FILE: raise HTTPException(413, f"{f.filename} is {mb(len(raw))}. The limit is {mb(MAX_FILE)} per file.")
-        if used + len(raw) > MAX_ACCOUNT:
-            raise HTTPException(413, f"Storage limit reached: {mb(used)} of {mb(MAX_ACCOUNT)} used. Delete some files to free space.")
-        used += len(raw)
-        items = [(p, c) for p, t in extract(f.filename, raw) for c in chunk(t)]
-        if not items: raise HTTPException(400, f"No readable text in {f.filename}. Scanned PDFs need OCR.")
-        did, vecs, parts = uuid.uuid4().hex[:8], embed([c for _, c in items], "passage"), range(0, len(items), 40)
-        for n, i in enumerate(parts):
-            cs = [{"id": uuid.uuid4().hex[:8], "page": p, "text": c} for p, c in items[i:i + 40]]
-            v = vecs[i:i + 40]
-            R(["SET", k("chunks", did, n), json.dumps({"c": cs, "d": int(v.shape[1]), "v": base64.b64encode(v.astype("float16").tobytes()).decode()})])
-        R(["HSET", k("docs"), did, json.dumps({"name": f.filename, "chunks": len(items), "added": now(), "parts": len(parts), "size": len(raw)})], ["INCR", k("ver")])
-        added.append(did)
-    return added
+def docs_now():
+    flat = R(["HGETALL", k("docs")])[0] or []
+    return {flat[i]: json.loads(flat[i + 1]) for i in range(0, len(flat), 2)}
+
+def used_bytes(): return sum(d.get("bytes", 0) for d in docs_now().values())
+
+def full_msg(used): return f"Storage limit reached: {mb(used)} of {mb(MAX_ACCOUNT)} used. Delete some files to free space."
+
+class Start(BaseModel):
+    name: str
+    size: int = 0
+
+class Part(BaseModel):
+    id: str
+    n: int
+    pages: list[dict]
+
+@api.post("/ingest/start")
+def ingest_start(b: Start):
+    name = b.name.strip()[:200]
+    if not re.search(r"\.(pdf|docx|txt|md)$", name, re.I): raise HTTPException(400, "Supported files: PDF, DOCX, TXT, MD")
+    if b.size > MAX_FILE: raise HTTPException(413, f"{name} is {mb(b.size)}. The limit is {mb(MAX_FILE)} per file.")
+    used = used_bytes()
+    if used >= MAX_ACCOUNT: raise HTTPException(413, full_msg(used))
+    did = uuid.uuid4().hex[:8]
+    R(["HSET", k("docs"), did, json.dumps({"name": name, "chunks": 0, "parts": 0, "bytes": 0, "size": b.size, "added": now()})])
+    return {"id": did}
+
+@api.post("/ingest/part")
+def ingest_part(b: Part):
+    m = R(["HGET", k("docs"), b.id])[0]
+    if not m: raise HTTPException(404, "Upload session not found. Please upload again.")
+    m = json.loads(m)
+    if b.n != m["parts"]: raise HTTPException(409, "Upload parts arrived out of order. Please upload again.")
+    items, total = [], 0
+    for pg in b.pages:
+        t = str(pg.get("t", "")); total += len(t)
+        if total > 150000: raise HTTPException(413, "Upload part too large.")
+        items += [(int(pg.get("p", 1)), c) for c in chunk(t)]
+    if items:
+        vecs = embed([c for _, c in items], "passage")
+        cs = [{"id": uuid.uuid4().hex[:8], "page": p, "text": c} for p, c in items]
+        payload = json.dumps({"c": cs, "d": int(vecs.shape[1]), "v": base64.b64encode(vecs.astype("float16").tobytes()).decode()})
+        used = used_bytes()
+        if used + len(payload) > MAX_ACCOUNT: raise HTTPException(413, full_msg(used))
+        R(["SET", k("chunks", b.id, m["parts"]), payload])
+        m.update(parts=m["parts"] + 1, chunks=m["chunks"] + len(items), bytes=m["bytes"] + len(payload))
+        R(["HSET", k("docs"), b.id, json.dumps(m)])
+    return {"parts": m["parts"], "chunks": m["chunks"]}
+
+@api.post("/ingest/finish/{did}")
+def ingest_finish(did: str):
+    m = R(["HGET", k("docs"), did])[0]
+    if not m: raise HTTPException(404, "Upload session not found.")
+    if json.loads(m)["chunks"] == 0:
+        drop_doc(did)
+        raise HTTPException(400, "No readable text found. Scanned PDFs need OCR first.")
+    bump()
+    return {"ok": True}
+
+def drop_doc(did):
+    m = R(["HGET", k("docs"), did])[0]
+    if m: R(*[["DEL", k("chunks", did, n)] for n in range(json.loads(m)["parts"])], ["HDEL", k("docs"), did], ["INCR", k("ver")])
 
 @api.get("/usage")
 def usage():
-    used = sum(d.get("size", 0) for d in load()["docs"].values())
+    used = sum(d.get("bytes", 0) for d in docs_now().values())
     return {"used": used, "limit": MAX_ACCOUNT, "max_file": MAX_FILE, "label": f"{mb(used)} of {mb(MAX_ACCOUNT)} used"}
 
 @api.get("/docs")
-def docs(): return [{"id": k, **v} for k, v in load()["docs"].items()]
+def docs(): return [{"id": did, **m} for did, m in docs_now().items()]
 
 @api.delete("/docs/{did}")
 def delete(did: str):
-    m = R(["HGET", k("docs"), did])[0]
-    if m: R(*[["DEL", k("chunks", did, n)] for n in range(json.loads(m)["parts"])], ["HDEL", k("docs"), did], ["INCR", k("ver")])
+    drop_doc(did)
     return {"ok": True}
 
 class Chat(BaseModel):

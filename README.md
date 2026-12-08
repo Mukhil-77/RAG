@@ -20,9 +20,12 @@ Optional: `LLM_MODEL`, `LLM_FAST_MODEL`, `EMBED_MODEL`, `MIN_COSINE` (default 0.
 - Delete any uploaded file from the Documents list in the app (removes its text and vectors).
 - `DELETE /api/auth/account` removes the account and everything it owns.
 
-## Limits
-- Per-file and per-account upload limits default to 50 MB each (`MAX_FILE_MB`, `MAX_ACCOUNT_MB`). The host may cap a single request body lower (about 4.5 MB on serverless platforms).
-- Scanned PDFs need OCR before upload.
+## Uploads and limits
+- Files are read in the browser (PDF, DOCX, TXT, MD) and only the extracted text is sent to the server in small pieces, so large files are not blocked by request-size caps.
+- Per file: 50 MB (`MAX_FILE_MB`). Per account: 50 MB of stored data (`MAX_ACCOUNT_MB`), measured on the server as text plus vectors. The usage bar is in the account menu.
+- Embeddings use `nvidia/llama-3.2-nv-embedqa-1b-v2` (`EMBED_MODEL`, `EMBED_DIM`, default 1024; set `EMBED_DIM=0` if your endpoint rejects the dimensions option).
+- Scanned PDFs have no text layer and need OCR first.
+- Open `/api/health` to check configuration, storage and embeddings.
 
 ## Run locally
 ```

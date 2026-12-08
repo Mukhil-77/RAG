@@ -1296,6 +1296,20 @@
         width: 38px;
         height: 38px;
       }
+          .top { flex-wrap: wrap; row-gap: 10px; border-radius: 24px; padding: 10px 14px; }
+      .top .tabs { order: 5; flex: 1 1 100%; width: 100%; margin: 0; overflow-x: auto; scrollbar-width: none; }
+      .top .tabs::-webkit-scrollbar { display: none; }
+      .top .tabs button { flex: none; }
+      .top .search { flex: 0 1 320px; min-width: 150px; }
+      .acct { position: relative; flex: none; }
+      .top .av { border: 1px solid var(--line); cursor: pointer; width: 40px; height: 40px; }
+      .menu { display: none; position: absolute; right: 0; top: 50px; width: 250px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px; box-shadow: 0 18px 40px -18px #000; z-index: 40; }
+      .menu.on { display: block; }
+      .menu b { display: block; font-weight: 500; overflow-wrap: anywhere; margin-bottom: 10px; }
+      .menu small { display: block; margin: 6px 0 12px; color: var(--mut); }
+      .meter { height: 8px; border-radius: 6px; background: var(--soft); border: 1px solid var(--line); overflow: hidden; }
+      .meter i { display: block; height: 100%; width: 0; background: var(--pri); }
+      @media (max-width: 760px) { .top .search, .logo div { display: none; } }
     </style>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
     <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
@@ -1308,19 +1322,22 @@
           <i>◆</i>
           <div><b>StudyRAG</b><small>Knowledge workspace</small></div>
         </div>
-        <nav class="tabs" id="tabs"></nav>
-        <div class="sp"></div>
         <div class="search" onclick="pal(1)"><span id="si"></span>Search<kbd>Ctrl K</kbd></div>
+        <div class="sp"></div>
+        <button class="btn" onclick="$('#file').click()">＋ Upload</button>
         <button class="ib" id="bell" aria-label="Agent alerts" onclick="go('monitor')">
           <span id="bi"></span><span class="badge" id="badge"></span>
         </button>
-        <button class="btn" onclick="$('#file').click()">＋ Upload</button>
-        <div class="me">
-          <div class="av">ME</div>
-          <span><small id="hi">Hello</small>My study desk</span>
+        <div class="acct">
+          <button class="av" id="avBtn" aria-label="Account menu" aria-haspopup="true">ME</button>
+          <div class="menu" id="menu">
+            <b id="hi">Signed in</b>
+            <div class="meter"><i id="meterFill"></i></div>
+            <small id="use">Storage</small>
+            <button class="btn g" onclick="logout()">Log out</button>
+          </div>
         </div>
-        <small id="use" style="opacity:.7"></small>
-        <button class="btn" onclick="logout()">Log out</button>
+        <nav class="tabs" id="tabs"></nav>
       </header>
       <div class="main">
         <aside class="side"><div class="rail" id="rail"></div></aside>
@@ -1572,9 +1589,9 @@
         }
         const j = await r.json().catch(() => ({}));
         if (r.status === 401) { location.href = "/login.html"; throw new Error("Please sign in."); }
-        if (r.status === 413 && !j.detail) throw new Error("That file is too large to upload in one request.");
-        if (!r.ok) throw new Error(j.detail || "Something went wrong");
-        if (/^\/api\/(upload|docs)/.test(u) && o && o.method) refreshUse();
+        if (r.status === 413 && !j.detail) throw new Error("Upload too large for one request (the host allows about 4.5 MB). Upload smaller files one at a time.");
+        if (!r.ok) throw new Error(j.detail || "Request failed (" + r.status + "). Check the server logs.");
+        if (/^\/api\/(ingest\/finish|docs)/.test(u) && o && o.method) refreshUse();
         return j;
       }
       const post = (u, b) =>
@@ -1583,9 +1600,17 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(b),
         });
+      const LIM = { max_file: 50 * 1048576 };
       function refreshUse() {
-        fetch("/api/usage").then((r) => r.json()).then((j) => { if (j.label) document.getElementById("use").textContent = j.label; }).catch(() => {});
+        fetch("/api/usage").then((r) => r.json()).then((j) => {
+          if (!j.limit) return;
+          LIM.max_file = j.max_file;
+          $("#use").textContent = j.label + " (storage)";
+          $("#meterFill").style.width = Math.min(100, (j.used / j.limit) * 100) + "%";
+        }).catch(() => {});
       }
+      $("#avBtn").onclick = (e) => { e.stopPropagation(); $("#menu").classList.toggle("on"); };
+      document.addEventListener("click", (e) => { if (!e.target.closest(".acct")) $("#menu").classList.remove("on"); });
       refreshUse();
       async function logout() {
         await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
@@ -1785,7 +1810,7 @@ ${C("Agent alerts", "The agent inspects search and answer quality every 5 min", 
               ? `<button class="btn g" data-a="clrsel">Clear selection (${S.sel.size})</button><button class="btn" onclick="go('chat')">Ask about selected</button>`
               : "",
           ) +
-          `<div class="grid g4" style="grid-template-columns:repeat(3,1fr);margin-bottom:16px">${kpi("Documents", N(S.docs.length), "doc", "var(--pri)")}${kpi("Searchable passages", N(S.docs.reduce((a, d) => a + d.chunks, 0)), "stack", "var(--teal)")}${kpi("In chat scope", N(S.sel.size), "check", "var(--olive)", S.sel.size ? "selected" : "all documents")}</div><div class="drop" id="drop" tabindex="0" role="button"><span class="ico" style="margin:auto;width:48px;height:48px">${ic("up")}</span><b>${S.up ? "Reading and indexing…" : "Drop files to upload"}</b>PDF, DOCX, TXT or Markdown · or click to browse${S.up ? '<div class="ind"><i></i></div>' : ""}</div>
+          `<div class="grid g4" style="grid-template-columns:repeat(3,1fr);margin-bottom:16px">${kpi("Documents", N(S.docs.length), "doc", "var(--pri)")}${kpi("Searchable passages", N(S.docs.reduce((a, d) => a + d.chunks, 0)), "stack", "var(--teal)")}${kpi("In chat scope", N(S.sel.size), "check", "var(--olive)", S.sel.size ? "selected" : "all documents")}</div><div class="drop" id="drop" tabindex="0" role="button"><span class="ico" style="margin:auto;width:48px;height:48px">${ic("up")}</span><b>${S.up ? esc(S.upMsg || "Reading and indexing…") : "Drop files to upload"}</b>PDF, DOCX, TXT or Markdown · or click to browse${S.up ? '<div class="ind"><i></i></div>' : ""}</div>
 <div class="chips">${k.map((x) => `<button class="chip ${S.kind == x ? "on" : ""}" data-k="${x}">${x == "all" ? "All" : x} <span>${cnt(x)}</span></button>`).join("")}<div class="seg" style="margin-left:auto"><button data-lv="table" class="${S.lv == "table" ? "on" : ""}">List</button><button data-lv="grid" class="${S.lv == "grid" ? "on" : ""}">Grid</button></div></div>
 ${
   L.length
@@ -1883,7 +1908,7 @@ ${
         H(
           "Guide",
           "Documentation and how to use StudyRAG",
-          '<button class="btn g" data-a="tour">▶ Start tutorial</button><a class="btn" href="/static/StudyRAG_User_Guide.pdf" download="StudyRAG_User_Guide.pdf">Download PDF guide</a>',
+          '<button class="btn g" data-a="tour">▶ Start tutorial</button>',
         ) +
         `<div class="gl"><div class="card toc"><div class="ch"><h3>Contents</h3></div>${GUIDE.map((g, i) => `<button data-g="${g.id}">${i + 1}. ${esc(g.title)}</button>`).join("")}</div><div>${GUIDE.map((g, i) => `<div class="card gs" id="g-${g.id}"><div class="ch"><h3>${i + 1}. ${esc(g.title)}</h3></div><div class="bb gdoc">${g.blocks.map(gblk).join("")}</div></div>`).join("")}</div></div>`;
       V.monitor = () => {
@@ -1961,8 +1986,6 @@ ${C(
           `<div class="th2"><button class="${dk ? "" : "on"}" data-th="light" aria-label="Light theme">${ic("sun")}</button><button class="${dk ? "on" : ""}" data-th="dark" aria-label="Dark theme">${ic("moon")}</button></div>`;
         $("#bi").innerHTML = ic("bell");
         $("#si").innerHTML = ic("search", 16);
-        const h = new Date().getHours();
-        $("#hi").textContent = h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
       }
       function paint() {
         $("#view").innerHTML = `<div class="view">${V[S.view]()}</div>`;
@@ -2363,21 +2386,85 @@ ${C(
         S.busy = false;
         if (S.view == "chat") paint();
       }
+      const CDN = "https://cdnjs.cloudflare.com/ajax/libs/";
+      const loadLib = (src) => new Promise((ok, no) => {
+        const t = document.createElement("script");
+        t.src = src; t.onload = ok;
+        t.onerror = () => no(new Error("Could not load the file reader. Check your internet connection."));
+        document.head.appendChild(t);
+      });
+      function setUp(msg) {
+        S.upMsg = msg;
+        const b = document.querySelector("#drop b");
+        if (b) b.textContent = msg;
+      }
+      async function readPages(f) {
+        const ext = f.name.split(".").pop().toLowerCase();
+        if (ext === "txt" || ext === "md") return [{ p: 1, t: await f.text() }];
+        const buf = await f.arrayBuffer();
+        if (ext === "docx") {
+          if (!window.mammoth) await loadLib(CDN + "mammoth/1.6.0/mammoth.browser.min.js");
+          return [{ p: 1, t: (await mammoth.extractRawText({ arrayBuffer: buf })).value }];
+        }
+        if (ext === "pdf") {
+          if (!window.pdfjsLib) {
+            await loadLib(CDN + "pdf.js/3.11.174/pdf.min.js");
+            pdfjsLib.GlobalWorkerOptions.workerSrc = CDN + "pdf.js/3.11.174/pdf.worker.min.js";
+          }
+          const pdf = await pdfjsLib.getDocument({ data: buf }).promise, out = [];
+          for (let i = 1; i <= pdf.numPages; i++) {
+            if (i % 10 === 1) setUp(`Reading ${f.name}: page ${i} of ${pdf.numPages}`);
+            const tc = await (await pdf.getPage(i)).getTextContent();
+            out.push({ p: i, t: tc.items.map((x) => x.str).join(" ") });
+          }
+          return out;
+        }
+        throw new Error("Unsupported file type. Use PDF, DOCX, TXT or MD.");
+      }
+      function batches(pages) {
+        const out = [];
+        let cur = [], n = 0;
+        for (const pg of pages) {
+          const t = pg.t.replace(/[ \t\r\f\v]+/g, " ").trim();
+          for (let i = 0; i < t.length; i += 40000) {
+            const s = t.slice(i, i + 40000);
+            if (n + s.length > 45000 && cur.length) { out.push(cur); cur = []; n = 0; }
+            cur.push({ p: pg.p, t: s });
+            n += s.length;
+          }
+        }
+        if (cur.length) out.push(cur);
+        return out;
+      }
       async function upload(files) {
         if (!files.length) return;
-        const fd = new FormData();
-        [...files].forEach((f) => fd.append("files", f));
         S.up = true;
+        S.upMsg = "";
         go("library");
-        try {
-          await api("/api/upload", { method: "POST", body: fd });
-          toast("Upload complete");
-        } catch (e) {
-          toast(e.message);
+        for (const f of [...files]) {
+          let id = null;
+          try {
+            if (f.size > LIM.max_file) throw new Error(`${f.name} is ${(f.size / 1048576).toFixed(1)} MB. The limit is ${Math.round(LIM.max_file / 1048576)} MB per file.`);
+            setUp(`Reading ${f.name}…`);
+            const parts = batches(await readPages(f));
+            if (!parts.length) throw new Error(`No readable text in ${f.name}. Scanned PDFs need OCR first.`);
+            id = (await post("/api/ingest/start", { name: f.name, size: f.size })).id;
+            let n = 0;
+            for (let i = 0; i < parts.length; i++) {
+              setUp(`Indexing ${f.name}: ${Math.round((i / parts.length) * 100)}%`);
+              n = (await post("/api/ingest/part", { id, n, pages: parts[i] })).parts;
+            }
+            await api("/api/ingest/finish/" + id, { method: "POST" });
+            toast(`${f.name} added`);
+          } catch (e) {
+            if (id) await api("/api/docs/" + id, { method: "DELETE" }).catch(() => {});
+            toast(e.message);
+          }
         }
         S.up = false;
         $("#file").value = "";
         await load();
+        refreshUse();
       }
       document.addEventListener("click", async (e) => {
         const t = e.target.closest("button,[data-open],[data-fc]");
