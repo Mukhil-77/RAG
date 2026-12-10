@@ -1305,6 +1305,22 @@
       .top .av { border: 1px solid var(--line); cursor: pointer; width: 40px; height: 40px; }
       .menu { display: none; position: absolute; right: 0; top: 50px; width: 250px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px; box-shadow: 0 18px 40px -18px #000; z-index: 40; }
       .menu.on { display: block; }
+      .head.slim { margin: 0 0 10px; align-items: center; }
+      .head.slim > div:first-child { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+      .head.slim h1 { font-size: 24px; margin: 0; }
+      .head.slim .sub { margin: 0; }
+      .chatw { grid-template-columns: minmax(0, 1fr) 320px; }
+      .chatw.nosrc { grid-template-columns: minmax(0, 1fr); }
+      .chatw.nosrc .srcp { display: none; }
+      .chat { min-height: 460px; }
+      .log { position: relative; padding: 24px clamp(14px, 3.5vw, 40px) 12px; }
+      .m { max-width: 980px; }
+      .m.b .bb { font-size: 15.5px; line-height: 1.75; }
+      .scope { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      .gal { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; margin: 12px 0 4px; }
+      .fig { display: block; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: #fff; color: var(--mut); text-decoration: none; font-size: 12px; }
+      .fig img { display: block; width: 100%; height: auto; max-height: 260px; object-fit: contain; background: #fff; }
+      .fig span { display: block; padding: 8px 10px; background: var(--card); }
       .menu b { display: block; font-weight: 500; overflow-wrap: anywhere; margin-bottom: 10px; }
       .menu small { display: block; margin: 6px 0 12px; color: var(--mut); }
       .meter { height: 8px; border-radius: 6px; background: var(--soft); border: 1px solid var(--line); overflow: hidden; }
@@ -1688,8 +1704,8 @@
         const L = h.split("\n"),
           bare = (n) => (l) =>
             nsrc
-              ? l.replace(/([^\s=+\-*\/^<>(,|])\s+(\d{1,2})(\s*\|?\s*)$/, (m, p, d, e) =>
-                  +d >= 1 && +d <= nsrc
+              ? l.replace(/([^\s=+\-*\/^<>(,|]\S*)\s+(\d{1,2})(\s*\|?\s*)$/, (m, p, d, e) =>
+                  +d >= 1 && +d <= nsrc && !/^(unit|module|chapter|section|part|step|figure|fig|table|page|topic|day|week|level|tier|stage|phase|question|q|version|v|layer|lecture|lesson|exercise|example|class|semester|year|grade|no|number)$/i.test(p.replace(/[^a-z]/gi, ""))
                     ? `${p} <button class="cc" data-c="${d}">${d}</button>${e}`
                     : m,
                 )
@@ -1840,7 +1856,7 @@ ${
       const msgHtml = (m, i) =>
         m.r == "u"
           ? `<div class="m u"><div class="bb">${esc(m.t)}</div></div>`
-          : `<div class="m b"><div class="av" style="background:var(--pri);color:#fff">◆</div><div class="bb">${m.err ? `<span class="pill r">${esc(m.t)}</span>` : md(m.t, (m.src || []).length)}${m.err ? "" : `<div class="acts"><button class="btn g s" data-copy="${i}">${ic("copy", 14)} Copy</button>${m.n ? `<span class="pill c">${m.n} source${m.n > 1 ? "s" : ""}</span>` : '<span class="pill y">no sources</span>'}</div>`}</div></div>`;
+          : `<div class="m b"><div class="av" style="background:var(--pri);color:#fff">◆</div><div class="bb">${m.err ? `<span class="pill r">${esc(m.t)}</span>` : md(m.t, (m.src || []).length)}${(m.img || []).length ? `<div class="gal">${m.img.map((g) => `<a class="fig" href="${g.url}" target="_blank" rel="noopener"><img loading="lazy" src="${g.url}" alt="${esc(g.caption || "Figure")}"><span>${esc(g.doc)} · p.${g.page}${g.caption ? " · " + esc(g.caption.slice(0, 80)) : ""}</span></a>`).join("")}</div>` : ""}${m.err ? "" : `<div class="acts"><button class="btn g s" data-copy="${i}">${ic("copy", 14)} Copy</button>${m.n ? `<span class="pill c">${m.n} source${m.n > 1 ? "s" : ""}</span>` : '<span class="pill y">no sources</span>'}</div>`}</div></div>`;
       const srcHtml = () =>
         S.src.length
           ? S.src
@@ -1851,14 +1867,10 @@ ${
               .join("")
           : '<div class="empty">Passages used for each answer appear here.</div>';
       V.chat = () =>
-        H(
-          "Assistant",
-          "Answers grounded in your documents",
-          '<button class="btn g s" data-a="pdf">Export PDF</button><button class="btn g s" data-a="clr">Clear chat</button>',
-        ) +
-        `<div class="chatw"><div class="card chat"><div class="log" id="log">${S.msgs.length ? S.msgs.map(msgHtml).join("") : `<div class="empty" style="margin-top:8vh"><span class="ico" style="display:inline-grid;width:52px;height:52px">${ic("chat")}</span><h3 style="font-weight:500;font-size:20px;margin:12px 0 4px;color:var(--ink)">Ask your documents</h3>Every claim comes with a numbered citation.<div class="sg">${SUG.map((s) => `<button class="chip" data-q="${s}">${s}</button>`).join("")}</div></div>`}</div>
-<div class="scope"><span class="pill" id="scp">${scopeTxt()}</span></div><form class="comp" id="ask"><input id="q" placeholder="Ask a question about your documents…" aria-label="Question" autocomplete="off"><button class="btn" aria-label="Send">${ic("send", 16)} Ask</button></form></div>
-<div class="card" style="position:sticky;top:84px"><div class="ch"><div><h3>Sources</h3><small>Retrieved for the last answer</small></div></div><div id="srcs" style="max-height:calc(100vh - 300px);overflow:auto">${srcHtml()}</div></div></div>`;
+        `<div class="head slim"><div><h1>Assistant</h1><div class="sub">Answers grounded in your documents</div></div><div class="a"><button class="btn g s" data-a="pdf">Export PDF</button><button class="btn g s" data-a="clr">Clear chat</button></div></div>` +
+        `<div class="chatw ${S.nosrc ? "nosrc" : ""}"><div class="card chat"><div class="log" id="log">${S.msgs.length ? S.msgs.map(msgHtml).join("") : `<div class="empty" style="margin-top:8vh"><span class="ico" style="display:inline-grid;width:52px;height:52px">${ic("chat")}</span><h3 style="font-weight:500;font-size:20px;margin:12px 0 4px;color:var(--ink)">Ask your documents</h3>Every claim comes with a numbered citation.<div class="sg">${SUG.map((s) => `<button class="chip" data-q="${s}">${s}</button>`).join("")}</div></div>`}</div>
+<div class="scope"><span class="pill" id="scp">${scopeTxt()}</span><button type="button" class="btn g s" data-a="srcs">${S.nosrc ? "Show sources" : "Hide sources"}</button></div><form class="comp" id="ask"><input id="q" placeholder="Ask a question about your documents…" aria-label="Question" autocomplete="off"><button class="btn" aria-label="Send">${ic("send", 16)} Ask</button></form></div>
+<div class="card srcp" style="position:sticky;top:12px"><div class="ch"><div><h3>Sources</h3><small>Retrieved for the last answer</small></div></div><div id="srcs" style="max-height:calc(100vh - 220px);overflow:auto">${srcHtml()}</div></div></div>`;
       V.study = () => {
         const M = [
           ["summary", "Summary"],
@@ -2007,15 +2019,29 @@ ${C(
         b.style.display = n ? "grid" : "none";
         b.textContent = n;
         if (S.view == "chat") {
-          const l = $("#log");
-          l.scrollTop = l.scrollHeight;
+          const l = $("#log"), bots = l.querySelectorAll(".m.b"), last = bots[bots.length - 1];
+          fitChat();
+          if (S.anchor && last) { l.scrollTop = last.offsetTop - 14; S.anchor = false; }
+          else l.scrollTop = l.scrollHeight;
         }
+      }
+      // Make the chat as tall as the screen allows, so the page itself does not need to scroll.
+      function fitChat() {
+        const c = document.querySelector(".chat");
+        if (!c) return;
+        const top = c.getBoundingClientRect().top + window.scrollY, h = innerWidth < 900 ? Math.max(460, innerHeight - 90) : Math.max(460, innerHeight - top - 16);
+        c.style.height = h + "px";
+        if (S.toChat && innerWidth < 900) { scrollTo(0, Math.max(0, top - 8)); }   // on small screens start with the chat filling the view
+        S.toChat = false;
+        const sr = document.getElementById("srcs");
+        if (sr) sr.style.maxHeight = h - 70 + "px";
       }
       function go(v) {
         S.view = v;
+        S.toChat = v == "chat";
         chrome();
         paint();
-        scrollTo({ top: 0, behavior: "smooth" });
+        if (v != "chat" || innerWidth >= 900) scrollTo({ top: 0, behavior: "smooth" });
       }
       const openD = (h) => {
           $("#drawer").innerHTML = h;
@@ -2378,12 +2404,13 @@ ${C(
         try {
           const r = await post("/api/chat", { question: q, history: S.hist, doc_ids: [...S.sel] });
           S.hist.push({ role: "user", content: q }, { role: "assistant", content: r.answer });
-          S.msgs.push({ r: "b", t: r.answer, n: r.sources.length, src: r.sources });
+          S.msgs.push({ r: "b", t: r.answer, n: r.sources.length, src: r.sources, img: r.images || [] });
           S.src = r.sources;
           S.hl = 0;
         } catch (x) {
           S.msgs.push({ r: "b", t: x.message, err: 1 });
         }
+        S.anchor = true;
         S.busy = false;
         if (S.view == "chat") paint();
       }
@@ -2415,13 +2442,125 @@ ${C(
           }).join("\n"),
         }));
       }
+      // ---- figures: find large pictures in a PDF page and crop them from the rendered page ----
+      const mulM = (A, B) => [A[0] * B[0] + A[1] * B[2], A[0] * B[1] + A[1] * B[3], A[2] * B[0] + A[3] * B[2], A[2] * B[1] + A[3] * B[3], A[4] * B[0] + A[5] * B[2] + B[4], A[4] * B[1] + A[5] * B[3] + B[5]];
+      async function pageBoxes(page) {
+        const O = pdfjsLib.OPS, vp = page.getViewport({ scale: 1 }), ops = await page.getOperatorList();
+        let ctm = [1, 0, 0, 1, 0, 0];
+        const stack = [], out = [];
+        for (let i = 0; i < ops.fnArray.length; i++) {
+          const f = ops.fnArray[i], a = ops.argsArray[i];
+          if (f === O.save) stack.push(ctm);
+          else if (f === O.restore) ctm = stack.pop() || ctm;
+          else if (f === O.transform) ctm = mulM(a, ctm);
+          else if (f === O.paintFormXObjectBegin) { stack.push(ctm); if (a && a[0]) ctm = mulM(a[0], ctm); }
+          else if (f === O.paintFormXObjectEnd) ctm = stack.pop() || ctm;
+          else if (f === O.paintImageXObject || f === O.paintInlineImageXObject) {
+            const v = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([x, y]) => vp.convertToViewportPoint(ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]));
+            const xs = v.map((q) => q[0]), ys = v.map((q) => q[1]);
+            out.push({ x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) });
+          }
+        }
+        return { vp, boxes: out.filter((b) => b.w >= 90 && b.h >= 50 && !(b.w > vp.width * 0.97 && b.h > vp.height * 0.97)) };
+      }
+      async function extractFigures(pdf, say, max = 60) {
+        const n = pdf.numPages, cand = [];
+        for (let i = 1; i <= n; i++) {
+          const { boxes } = await pageBoxes(await pdf.getPage(i));
+          boxes.forEach((b) => cand.push({ p: i, ...b }));
+          if (i % 20 === 0) say(`Looking for figures: page ${i} of ${n}`);
+        }
+        const key = (c) => [Math.round(c.w / 10), Math.round(c.h / 10), Math.round(c.x / 20), Math.round(c.y / 20)].join();
+        const cnt = new Map();
+        cand.forEach((c) => cnt.set(key(c), (cnt.get(key(c)) || 0) + 1));
+        const keep = cand.filter((c) => (cnt.get(key(c)) || 0) < Math.max(3, n * 0.3)).slice(0, max);
+        const byPage = new Map();
+        keep.forEach((c) => byPage.set(c.p, [...(byPage.get(c.p) || []), c]));
+        const out = [];
+        for (const [p, figs] of byPage) {
+          say(`Reading figures on page ${p}`);
+          const page = await pdf.getPage(p), S2 = 2, vp = page.getViewport({ scale: S2 }), vp1 = page.getViewport({ scale: 1 });
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.ceil(vp.width); canvas.height = Math.ceil(vp.height);
+          const ctx = canvas.getContext("2d");
+          await page.render({ canvasContext: ctx, canvas, viewport: vp }).promise;
+          const items = (await page.getTextContent()).items.map((t) => { const [x, y] = vp1.convertToViewportPoint(t.transform[4], t.transform[5]); return { x, y, s: t.str }; });
+          for (const f of figs) {
+            const sx = Math.max(0, (f.x - 3) * S2), sy = Math.max(0, (f.y - 3) * S2);
+            const sw = Math.min(canvas.width - sx, (f.w + 6) * S2), sh = Math.min(canvas.height - sy, (f.h + 6) * S2);
+            const tw = Math.min(900, Math.round(sw)), th = Math.round((sh * tw) / sw);
+            const c2 = document.createElement("canvas");
+            c2.width = tw; c2.height = th;
+            const c2x = c2.getContext("2d");
+            c2x.fillStyle = "#fff"; c2x.fillRect(0, 0, tw, th);
+            c2x.drawImage(canvas, sx, sy, sw, sh, 0, 0, tw, th);
+            let q = 0.78, data = c2.toDataURL("image/jpeg", q).split(",")[1];
+            while (data.length > 450000 && q > 0.45) { q -= 0.15; data = c2.toDataURL("image/jpeg", q).split(",")[1]; }
+            const grab = (y0, y1) => items.filter((t) => t.y > y0 && t.y <= y1 && t.x > f.x - 40 && t.x < f.x + f.w + 40 && t.s.trim())
+              .sort((a, b) => a.y - b.y || a.x - b.x).map((t) => t.s.trim()).join(" ");
+            const below = grab(f.y + f.h, f.y + f.h + 22);   // only a real caption ("Figure 3: ...") counts below a picture
+            const near = grab(f.y - 90, f.y + f.h) + (/^(fig|figure|image|diagram|chart|source)\b/i.test(below) ? " " + below : "");
+            out.push({ page: p, caption: near.slice(0, 300), w: tw, h: th, data });
+          }
+          page.cleanup();
+        }
+        return out;
+      }
+      // ---- figures in Word files: pull the pictures out of the converted HTML, with the text around them ----
+      const toJpeg = (src) => new Promise((ok) => {
+        const im = new Image();
+        im.onerror = () => ok(null);
+        im.onload = () => {
+          if (im.naturalWidth < 90 || im.naturalHeight < 50) return ok(null);
+          const w = Math.min(900, im.naturalWidth), h = Math.round((im.naturalHeight * w) / im.naturalWidth);
+          const c = document.createElement("canvas");
+          c.width = w; c.height = h;
+          const x = c.getContext("2d");
+          x.fillStyle = "#fff"; x.fillRect(0, 0, w, h); x.drawImage(im, 0, 0, w, h);
+          let q = 0.78, data = c.toDataURL("image/jpeg", q).split(",")[1];
+          while (data.length > 450000 && q > 0.45) { q -= 0.15; data = c.toDataURL("image/jpeg", q).split(",")[1]; }
+          ok({ w, h, data });
+        };
+        im.src = src;
+      });
+      async function docxFigures(buf, max = 60) {
+        const html = (await mammoth.convertToHtml({ arrayBuffer: buf }, { convertImage: mammoth.images.imgElement((im) => im.read("base64").then((b) => ({ src: "data:" + im.contentType + ";base64," + b }))) })).value;
+        const blocks = [...new DOMParser().parseFromString(html, "text/html").body.children], out = [], seen = new Set();
+        const txt = (j) => (blocks[j] ? blocks[j].textContent.trim() : "");
+        for (let i = 0; i < blocks.length && out.length < max; i++) {
+          for (const img of blocks[i].querySelectorAll("img")) {
+            const jpg = await toJpeg(img.src);
+            if (!jpg) continue;
+            const sig = jpg.data.length + jpg.data.slice(200, 260);
+            if (seen.has(sig)) continue;
+            seen.add(sig);
+            const below = txt(i + 1);
+            const near = [txt(i - 2), txt(i - 1), txt(i), /^(fig|figure|image|diagram|chart|source)\b/i.test(below) ? below : ""].filter(Boolean).join(" ");
+            out.push({ page: 1, caption: near.slice(0, 300), ...jpg });
+          }
+        }
+        return out;
+      }
+      async function sendFigures(id, f) {
+        try {
+          const figs = f._figs || (await extractFigures(f._pdf, setUp));
+          for (let i = 0; i < figs.length; i++) {
+            setUp(`Saving figure ${i + 1} of ${figs.length}`);
+            await post("/api/ingest/image", { id, ...figs[i] });
+          }
+        } catch (e) {
+          toast("The text was indexed, but figures were skipped: " + e.message);
+        }
+      }
       async function readPages(f) {
         const ext = f.name.split(".").pop().toLowerCase();
         if (ext === "txt" || ext === "md") return [{ p: 1, t: await f.text() }];
         const buf = await f.arrayBuffer();
         if (ext === "docx") {
           if (!window.mammoth) await loadLib(CDN + "mammoth/1.6.0/mammoth.browser.min.js");
-          return [{ p: 1, t: (await mammoth.extractRawText({ arrayBuffer: buf })).value }];
+          const text = (await mammoth.extractRawText({ arrayBuffer: buf })).value;
+          try { f._figs = await docxFigures(buf); } catch (e) { f._figs = []; }
+          return [{ p: 1, t: text }];
         }
         if (ext === "pdf") {
           if (!window.pdfjsLib) {
@@ -2429,6 +2568,7 @@ ${C(
             pdfjsLib.GlobalWorkerOptions.workerSrc = CDN + "pdf.js/3.11.174/pdf.worker.min.js";
           }
           const pdf = await pdfjsLib.getDocument({ data: buf }).promise, out = [];
+          f._pdf = pdf;
           for (let i = 1; i <= pdf.numPages; i++) {
             if (i % 10 === 1) setUp(`Reading ${f.name}: page ${i} of ${pdf.numPages}`);
             const tc = await (await pdf.getPage(i)).getTextContent();
@@ -2471,6 +2611,7 @@ ${C(
               setUp(`Indexing ${f.name}: ${Math.round((i / parts.length) * 100)}%`);
               n = (await post("/api/ingest/part", { id, n, pages: parts[i] })).parts;
             }
+            if (f._pdf || (f._figs && f._figs.length)) await sendFigures(id, f);
             await api("/api/ingest/finish/" + id, { method: "POST" });
             toast(`${f.name} added`);
           } catch (e) {
@@ -2542,6 +2683,10 @@ ${C(
         if (a == "close") closeD();
         if (a == "clrsel") {
           S.sel.clear();
+          paint();
+        }
+        if (a == "srcs") {
+          S.nosrc = !S.nosrc;
           paint();
         }
         if (a == "clr") {
@@ -2632,6 +2777,7 @@ ${C(
         else if (S.view == "chat" && $("#scp")) $("#scp").textContent = scopeTxt();
       }
       addEventListener("resize", () => {
+        if (S.view == "chat") fitChat();
         if (T.i >= 0) tourShow();
       });
       let seen = 0;

@@ -1,5 +1,6 @@
 """StudyRAG: stateless FastAPI with per-user accounts, Redis storage and hosted embeddings."""
 import base64, contextvars, hashlib, hmac, json, os, random, re, secrets, time, urllib.request, uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -19,6 +20,7 @@ RERANK_MODEL = os.getenv("RERANK_MODEL", "nvidia/nemotron-3.5-rerank-1b")
 SIG = f"{EMB}:{EMB_DIM}:t"   # vectors from a different model or size are never mixed
 MIN_COSINE = float(os.getenv("MIN_COSINE", "0.30"))
 THINK = os.getenv("NVIDIA_THINKING", "0") == "1"
+SUMMARY_CHARS = int(os.getenv("SUMMARY_CHARS", "14000"))   # text per summarising call
 MAX_FILE = int(float(os.getenv("MAX_FILE_MB", "50")) * 1048576)         # largest single file a user may add
 MAX_ACCOUNT = int(float(os.getenv("MAX_ACCOUNT_MB", "50")) * 1048576)   # total size of uploaded files per account (the index may use up to 3x this)
 mb = lambda b: f"{b / 1048576:.1f} MB"
@@ -70,7 +72,7 @@ def health_check():
 api = APIRouter(prefix="/api", dependencies=[Depends(auth)])
 client = OpenAI(base_url="https://integrate.api.nvidia.com/v1", api_key=os.getenv("NVIDIA_API_KEY", ""), timeout=50)
 now = lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
-STOP = set("a an the of and or to in on for with is are was were be been being what which who whom how why when where does do did this that these those it its as by at from can into than then there their they you your we our about between".split())
+STOP = set("a an the of and or to in on for with is are was were be been being what which who whom how why when where does do did this that these those it its as by at from can into than then there their they you your we our about between me my please could would tell us".split())
 tok = lambda t: [w for w in re.findall(r"\w+", t.lower()) if w not in STOP]
 
 # ---------- storage (Upstash Redis over REST) ----------
@@ -104,7 +106,8 @@ def load():
         if p.get("m") != SIG: continue   # embedded with a different model: skip instead of mixing
         vecs.append(np.frombuffer(base64.b64decode(p["v"]), dtype="float16").reshape(-1, p["d"]).astype("float32"))
         chunks += [{**x, "doc": d} for x in p["c"]]
-    c.update(ver=ver, docs=docs, chunks=chunks, M=np.vstack(vecs) if vecs else None,
+    imgs = R(*[["GET", k("imgs", d)] for d in docs]) if docs else []
+    c.update(vocab={w for x in chunks for w in tok(x["text"])}, ver=ver, docs=docs, imgs={d: json.loads(x) for d, x in zip(docs, imgs) if x}, chunks=chunks, M=np.vstack(vecs) if vecs else None,
              BM=BM25Okapi([tok(x["text"]) for x in chunks]) if chunks else None)
     return c
 
@@ -131,7 +134,9 @@ def embed(texts, kind):
     if EMB_DIM and v.shape[1] > EMB_DIM: v = v[:, :EMB_DIM]   # the model supports shortening vectors from the end
     return v / np.linalg.norm(v, axis=1, keepdims=True)
 
-HEADING = re.compile(r"^(?:\d+(?:\.\d+)*\.?\s+\S.{0,80}|[A-Z0-9][A-Z0-9 ,&()/:\u2013\-]{3,70})$")
+HEADING = re.compile(r"^(?:\d+(?:\.\d+)*\.?\s+\S.{0,80}|(?i:module|unit|chapter|section|part)\s*[-\u2013]?\s*(?:\d+|[IVX]+)\b.{0,80}|[A-Z0-9][A-Z0-9 ,&()/:\u2013\-]{3,70})$")
+
+PARENT = re.compile(r"(?i)^(module|unit|chapter|section|part)\b|^[A-Z0-9][A-Z0-9 ,&()/:\u2013\-]{3,70}$")
 
 def cut(s, size):
     """Split an over-long line at spaces instead of in the middle of a word."""
@@ -144,7 +149,7 @@ def cut(s, size):
 
 def chunk(text, size=1000):
     """Structure-aware passages: lines and sentences stay whole, each passage carries its section heading."""
-    units, heading, lines = [], "", []
+    units, heading, lines, fresh = [], "", [], False
     for line in re.sub(r"[ \t]+", " ", text).split("\n"):
         line = line.strip()
         if not line: continue
@@ -152,10 +157,12 @@ def chunk(text, size=1000):
         else: lines.append(line)
     for line in lines:
         if len(line) <= 90 and not line.endswith((".", ",", ";", ":")) and HEADING.match(line):
-            heading = line
+            heading = f"{heading} \u203a {line}" if fresh and PARENT.match(heading) else line   # keep "Module 3" when "3.1 ..." follows directly
+            fresh = True
             continue
         for sent in re.split(r"(?<=[.!?])\s+", line):
             units += [(piece, heading) for piece in cut(sent, size)]
+            fresh = False
     out, cur, h = [], [], ""
     def flush():
         body = "\n".join(cur)
@@ -206,25 +213,124 @@ def retrieve(query, k=6, doc_ids=None, use_rerank=True):
         if len(out) == k: break
     return out, float(cos.max())
 
+SUMMARY_ASK = re.compile(r"\b(summar\w*|sumar\w*|main (ideas?|points?|topics?)|key (points?|ideas?|takeaways?|concepts?)|overview|outline|recap|tl;?dr|(whole|entire|full) (document|file|unit|module|chapter))\b|about (this|the) (document|file|unit|module|chapter)", re.I)
+ROMAN = {"1": "i", "2": "ii", "3": "iii", "4": "iv", "5": "v", "6": "vi", "7": "vii", "8": "viii", "9": "ix", "10": "x"}
+SUM_SYS = ("You write clear study summaries using ONLY the material given. Start with a one-sentence overview. Then cover each major topic under a short bold heading "
+           "with 2-5 bullet points (definitions, key terms, numbers, how things relate). End with 'Key takeaways' (3-5 bullets). "
+           "Cite page numbers like (p.5) where the material shows them. Never add outside facts. Use Markdown; write formulas in $...$.")
+MAP_SYS = "Summarise this part of a document as dense bullet points. Keep definitions, key terms, numbers, lists and the page labels. Use only the text given."
+
+GENERIC = {"unit", "module", "chapter", "section", "part", "document", "documents", "file", "files", "pdf", "whole", "entire", "full", "all", "everything", "study", "material", "notes",
+           "main", "idea", "ideas", "point", "points", "key", "takeaway", "takeaways", "concept", "concepts", "overview", "outline", "recap", "tldr", "topic", "topics",
+           "give", "write", "make", "brief", "short", "detailed", "quick", "explain", "describe", "list", "i", "need", "want", "like", "pls"}
+
+def whole_document(query):
+    """True for 'summarise the unit / the main ideas'. 'Key points of NVMe' is a topic question and is not."""
+    if not SUMMARY_ASK.search(query): return False
+    names = {w for m in load()["docs"].values() for w in tok(m["name"].rsplit(".", 1)[0])}
+    rest = {w for w in tok(query) if not re.match(r"su?mmar|sumar", w) and w not in GENERIC and w not in names and not w.isdigit() and w not in ROMAN.values()}
+    return not rest
+
+def summary_scope(query, doc_ids):
+    """Chunks to summarise: the named file, else the named unit/module/chapter, else everything selected."""
+    S = load()
+    squash = lambda t: re.sub(r"[\W_]+", "", t.lower())
+    named = [d for d, m in S["docs"].items() if (not doc_ids or d in doc_ids) and len(squash(m["name"].rsplit(".", 1)[0])) >= 3 and squash(m["name"].rsplit(".", 1)[0]) in squash(query)]
+    docs = named or [d for d in S["docs"] if not doc_ids or d in doc_ids]
+    sel = [c for c in S["chunks"] if c["doc"] in docs]
+    m = re.search(r"\b(module|unit|chapter|section|part)\s*[-#:]?\s*(\d+|[ivx]+)\b", query, re.I)
+    if m and not named:
+        kw, num = m.group(1), m.group(2).lower()
+        same = {num, ROMAN.get(num, num)} | {n for n, r in ROMAN.items() if r == num}
+        mine = re.compile(rf"(?im)^\s*{kw}\s*[-\u2013#:]?\s*({'|'.join(map(re.escape, same))})\b")
+        other = re.compile(rf"(?im)^\s*{kw}\s*[-\u2013#:]?\s*(\d+|[ivx]+)\b")
+        spans = []
+        for i, c in enumerate(sel):
+            if mine.search(c["text"]):
+                end = next((j for j in range(i + 1, len(sel)) if other.search(sel[j]["text"]) and not mine.search(sel[j]["text"])), len(sel))
+                spans.append((sum(len(x["text"]) for x in sel[i:end]), i, end))
+        if spans:   # the longest match is the real chapter, not a line in the contents page
+            _, i, end = max(spans)
+            sel = sel[i:end]
+    return sel
+
+def pick_even(chunks, budget):
+    if sum(len(c["text"]) for c in chunks) <= budget: return chunks
+    f, acc, out = budget / sum(len(c["text"]) for c in chunks), 1.0, []
+    for c in chunks:
+        acc += f
+        if acc >= 1: out.append(c); acc -= 1
+    return out
+
+def summarize(question, chunks):
+    docs = load()["docs"]
+    chunks = pick_even(chunks, SUMMARY_CHARS * 6)
+    groups, cur, n = [], [], 0
+    for c in chunks:
+        if cur and n + len(c["text"]) > SUMMARY_CHARS: groups.append(cur); cur, n = [], 0
+        cur.append(c); n += len(c["text"])
+    if cur: groups.append(cur)
+    body = lambda g: "\n\n".join(f'[{docs[c["doc"]]["name"]} p.{c["page"]}]\n{c["text"]}' for c in g)
+    if len(groups) == 1:
+        return ask(SUM_SYS, f"Request: {question}\n\nMaterial:\n{body(groups[0])}", 2200), chunks
+    with ThreadPoolExecutor(max_workers=len(groups)) as ex:
+        parts = list(ex.map(lambda g: ask(MAP_SYS, body(g), 900, FAST), groups))
+    merged = "\n\n".join(f"Part {i + 1}:\n{t}" for i, t in enumerate(parts))
+    return ask(SUM_SYS, f"Request: {question}\n\nSummaries of each part, in document order:\n{merged}", 2200), chunks
+
+def summary_sources(chunks, k=8):
+    docs = load()["docs"]
+    step = max(1, len(chunks) // k)
+    return [{"n": i + 1, "doc": docs[c["doc"]]["name"], "page": c["page"], "text": c["text"][:350], "score": 1.0} for i, c in enumerate(chunks[::step][:k])]
+
 def ctx_block(hits):
     d = load()["docs"]
     return "\n\n".join(f'[{i+1}] ({d[c["doc"]]["name"]}, p.{c["page"]})\n{c["text"]}' for i, c in enumerate(hits))
 
-def ask(system, user, max_tokens=1500, model=None):
+def ask(system, user, max_tokens=1800, model=None, timeout=None, note_cut=False):
     try:
-        r = client.chat.completions.create(model=model or MODEL, max_tokens=max_tokens, temperature=0.3, top_p=0.95,
+        c = client.with_options(timeout=timeout) if timeout else client
+        r = c.chat.completions.create(model=model or MODEL, max_tokens=max_tokens, temperature=0.3, top_p=0.95,
             messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
             extra_body={"chat_template_kwargs": {"enable_thinking": THINK}})
-        return re.sub(r"<think>.*?</think>", "", r.choices[0].message.content or "", flags=re.S).strip()
+        text = re.sub(r"<think>.*?</think>", "", r.choices[0].message.content or "", flags=re.S).strip()
+        if note_cut and r.choices[0].finish_reason == "length": text += "\n\n_(The answer reached its length limit. Ask me to continue.)_"
+        return text
     except Exception as e:
+        if "timed out" in str(e).lower(): raise HTTPException(504, "The model took too long to write that answer. Ask for a shorter version or for one part at a time.")
         raise HTTPException(502, f"AI service error: {e}")
 
+# How long should the answer be? Follows the wording of the question.
+LONG_ASK = re.compile(r"\b(long|detailed|in[- ]depth|comprehensive|elaborate|thorough|extensive|lengthy|big|full)\b[^.?!]{0,25}\b(answers?|explanations?|responses?|essay|write[- ]?up|report|notes?)\b|\bin (full )?detail\b|\bexplain (it )?(fully|thoroughly|in depth)\b|\bessay\b|\bstep[- ]by[- ]step\b", re.I)
+SHORT_ASK = re.compile(r"\b(briefly|short answer|in short|one line|one sentence|in a sentence|tl;?dr|quick answer|concise|in brief|2-?3 sentences)\b", re.I)
+WORDS = re.compile(r"\b(\d{2,4})\s*(?:-|to)?\s*(?:\d{2,4}\s*)?words?\b", re.I)
+
+def answer_style(q):
+    """(instruction for the model, max tokens, passages to retrieve)"""
+    m = WORDS.search(q)
+    if m:
+        n = int(m.group(1))
+        return f"Write about {n} words, well organised.", min(4000, int(n * 1.7) + 150), 10 if n >= 400 else 6
+    if LONG_ASK.search(q):
+        return ("Write a thorough, well-organised answer of roughly 900-1300 words. Use headings, cover every relevant point in the passages "
+                "(definitions, how it works, examples, formulas, comparisons) and finish with a short summary."), 3000, 10
+    if SHORT_ASK.search(q): return "Answer in 2-4 sentences.", 400, 4
+    return "Give a complete, clear answer; go into more depth when the question needs it.", 1800, 6
+
+def needs_rewrite(question, history):
+    unknown = set(tok(question)) - load()["vocab"] - IMG_WORDS
+    return bool(history) or bool(LONG_ASK.search(question) or SHORT_ASK.search(question) or WORDS.search(question)) or any(len(w) > 1 and not w.isdigit() for w in unknown)
+
 def rewrite(question, history):
-    if not history: return question
+    """Turn the request into a clean search query: resolve follow-ups, expand abbreviations, drop 'long answer' style words."""
+    if not needs_rewrite(question, history): return question
+    docs = ", ".join(m["name"] for m in load()["docs"].values())[:300]
     convo = "\n".join(f'{m["role"]}: {m["content"][:400]}' for m in history[-6:])
     try:
-        return ask("Rewrite the user's last question as one standalone search query, resolving pronouns using the conversation. Output only the query.",
-                   f"{convo}\n\nLast question: {question}", 100, FAST).strip()
+        out = ask("Rewrite the user's request as one standalone search query for a document search. Resolve pronouns using the conversation, expand abbreviations using the "
+                  "document names, and remove any instructions about answer length or format (such as 'long answer' or 'in a table'). Output only the query.",
+                  f"Documents: {docs}\n{('Conversation:' + chr(10) + convo + chr(10)) if convo else ''}Request: {question}", 80, FAST)
+        return out.strip().strip('"') or question
     except HTTPException:
         return question
 
@@ -360,7 +466,62 @@ def ingest_finish(did: str):
 
 def drop_doc(did):
     m = R(["HGET", k("docs"), did])[0]
-    if m: R(*[["DEL", k("chunks", did, n)] for n in range(json.loads(m)["parts"])], ["HDEL", k("docs"), did], ["INCR", k("ver")])
+    if not m: return
+    figs = json.loads(R(["GET", k("imgs", did)])[0] or "[]")
+    R(*[["DEL", k("chunks", did, n)] for n in range(json.loads(m)["parts"])], *[["DEL", k("img", did, f["id"])] for f in figs],
+      ["DEL", k("imgs", did)], ["HDEL", k("docs"), did], ["INCR", k("ver")])
+
+class Img(BaseModel):
+    id: str
+    page: int
+    caption: str = ""
+    w: int = 0
+    h: int = 0
+    data: str
+
+@api.post("/ingest/image")
+def ingest_image(b: Img):
+    m = R(["HGET", k("docs"), b.id])[0]
+    if not m: raise HTTPException(404, "Upload session not found.")
+    m = json.loads(m)
+    if len(b.data) > 600000: raise HTTPException(413, "Figure too large.")
+    try: raw = base64.b64decode(b.data, validate=True)
+    except Exception: raise HTTPException(400, "Bad figure data.")
+    if raw[:3] != b"\xff\xd8\xff": raise HTTPException(400, "Only JPEG figures are accepted.")
+    figs = json.loads(R(["GET", k("imgs", b.id)])[0] or "[]")
+    if len(figs) >= 80: raise HTTPException(413, "Too many figures in one file.")
+    if stored_bytes() + len(b.data) > MAX_ACCOUNT * 3: raise HTTPException(413, "Index storage limit reached. Delete some files first.")
+    fid = uuid.uuid4().hex[:8]
+    figs.append({"id": fid, "page": b.page, "cap": clean(b.caption)[:300], "w": b.w, "h": b.h})
+    m.update(bytes=m["bytes"] + len(b.data), images=len(figs))
+    R(["SET", k("img", b.id, fid), b.data], ["SET", k("imgs", b.id), json.dumps(figs)], ["HSET", k("docs"), b.id, json.dumps(m)])
+    return {"images": len(figs)}
+
+@api.get("/img/{did}/{fid}")
+def get_img(did: str, fid: str):
+    if not (re.fullmatch(r"[0-9a-f]{8}", did) and re.fullmatch(r"[0-9a-f]{8}", fid)): raise HTTPException(404, "Figure not found.")
+    d = R(["GET", k("img", did, fid)])[0]
+    if not d: raise HTTPException(404, "Figure not found.")
+    return Response(content=base64.b64decode(d), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+IMG_ASK = re.compile(r"\b(images?|pictures?|pics?|diagrams?|figures?|illustrations?|charts?|photos?|screenshots?|schematics?)\b", re.I)
+IMG_WORDS = {"image", "images", "picture", "pictures", "pic", "pics", "diagram", "diagrams", "figure", "figures", "illustration", "illustrations",
+             "chart", "charts", "photo", "photos", "screenshot", "screenshots", "schematic", "schematics", "show", "give", "display"}
+
+def pick_figures(query, hits, limit=3):
+    """Figures on the same page as a top passage, plus figures whose nearby text matches the question."""
+    S, qt, found = load(), set(tok(query)) - IMG_WORDS, []
+    pages = {}
+    for rank, h in enumerate(hits[:6]):
+        pages.setdefault((h["doc"], h["page"]), 3.0 / (1 + rank))
+    for d, figs in S["imgs"].items():
+        for f in figs:
+            overlap = len(qt & set(tok(f.get("cap", ""))))
+            page_score = pages.get((d, f["page"]), 0)
+            if (page_score and (not qt or overlap or not f.get("cap"))) or (overlap and overlap >= min(2, len(qt))):   # a figure on the right page must also match the question's words
+                found.append((page_score + overlap, d, f))
+    return [{"url": f"/api/img/{d}/{f['id']}", "doc": S["docs"][d]["name"], "page": f["page"], "caption": f.get("cap", "")}
+            for _, d, f in sorted(found, key=lambda x: -x[0])[:limit]]
 
 @api.get("/usage")
 def usage():
@@ -384,23 +545,36 @@ class Chat(BaseModel):
 def chat(req: Chat):
     t0 = time.time()
     if not load()["chunks"]: raise HTTPException(400, "Upload a document first.")
+    wide = bool(SUMMARY_ASK.search(req.question))
+    if whole_document(req.question):
+        sel = summary_scope(req.question, req.doc_ids)
+        if sel:
+            answer, used = summarize(req.question, sel)
+            log({"id": uuid.uuid4().hex[:8], "ts": now(), "q": req.question, "standalone": req.question, "top_cos": 1.0, "n_hits": len(used), "answer": answer, "latency_ms": int((time.time() - t0) * 1000)})
+            return {"images": [], "answer": answer, "sources": summary_sources(used)}
+    style, max_tok, k = answer_style(req.question)
     sq = rewrite(req.question, req.history)
-    hits, top = retrieve(sq, 6, req.doc_ids)
+    hits, top = retrieve(sq, max(k, 12 if wide else 0), req.doc_ids)
     relevant = top >= MIN_COSINE or bool(hits and hits[0].get("rr", -99) > 0)
     rec = {"id": uuid.uuid4().hex[:8], "ts": now(), "q": req.question, "standalone": sq, "top_cos": round(top, 3), "n_hits": len(hits)}
     if not relevant:
+        wants, figs = False, []
         answer, rec["no_match"], hits = "I couldn't find anything about that in your documents. Try rephrasing, or upload material that covers it.", True, []
     else:
         ctx = ctx_block(hits)
+        wants = bool(IMG_ASK.search(req.question))
+        figs = pick_figures(sq, hits) if wants else []
+        note = "\n\nThe app will show figure(s) from the same page(s) below your answer. You may refer to 'the figure shown below', but do not describe what a figure looks like." if figs else ""
         answer = ask("You are a precise study tutor. Answer ONLY using the numbered context passages. Cite every claim with the passage number in square brackets, like [1] or [2] (never a bare number). "
                      "Write formulas in LaTeX between $ ... $ (inline) or $$ ... $$ (display). Use Markdown tables with | separators when comparing items. "
-                     "Prefer the most specific passage; if passages disagree, say so. If the context only partly answers, say what is missing. Never use outside knowledge. Answer in the language of the question. Be clear and well organised.",
-                     f"Context:\n{ctx}\n\nQuestion: {req.question}")
+                     "Prefer the most specific passage; if passages disagree, say so. If the context only partly answers, say what is missing. Never use outside knowledge. Answer in the language of the question. " + style,
+                     f"Context:\n{ctx}\n\nQuestion: {req.question}{note}", max_tok, timeout=56 if max_tok > 2000 else None, note_cut=True)
         rec["ctx"] = ctx[:1200]   # kept so the monitor can judge this answer on its next run
+    if wants and not figs and hits: answer += "\n\n_No figures were found next to the matching passages in your documents._"
     rec.update(answer=answer, latency_ms=int((time.time() - t0) * 1000))
     log(rec)
     d = load()["docs"]
-    return {"answer": answer, "sources": [{"n": i + 1, "doc": d[c["doc"]]["name"], "page": c["page"], "text": c["text"][:350], "score": round(c["cos"], 2)} for i, c in enumerate(hits)]}
+    return {"images": figs, "answer": answer, "sources": [{"n": i + 1, "doc": d[c["doc"]]["name"], "page": c["page"], "text": c["text"][:350], "score": round(c["cos"], 2)} for i, c in enumerate(hits)]}
 
 class Study(BaseModel):
     mode: str
@@ -414,6 +588,9 @@ PROMPTS = {"summary": "Write a structured study summary with short headings and 
 @api.post("/study")
 def study(req: Study):
     if req.mode not in PROMPTS: raise HTTPException(400, "Unknown mode")
+    if req.mode == "summary" and not req.topic:
+        sel = summary_scope("", req.doc_ids)
+        if sel: return {"result": summarize("Summarise the main ideas of the material.", sel)[0]}
     hits, _ = retrieve(req.topic or "main concepts, definitions and key facts", 14, req.doc_ids, use_rerank=bool(req.topic))
     if not hits: raise HTTPException(400, "Upload a document first.")
     return {"result": ask("You are a study assistant. Use ONLY the provided material.",
@@ -498,10 +675,10 @@ def me(): return {"email": R(["GET", f"email:{UID.get()}"])[0]}
 @api.delete("/auth/account")
 def delete_account(resp: Response):
     """Permanently remove this user's account, documents, vectors and logs."""
-    uid, docs = UID.get(), load()["docs"]
-    cmds = [["DEL", k("chunks", d, n)] for d, m in docs.items() for n in range(m["parts"])]
+    uid = UID.get()
+    for d in list(docs_now()): drop_doc(d)
     email = R(["GET", f"email:{uid}"])[0]
-    R(*cmds, ["DEL", k("docs"), k("ver"), k("log"), k("agent"), f"email:{uid}"], ["HDEL", "users", email or ""])
+    R(["DEL", k("docs"), k("ver"), k("log"), k("agent"), f"email:{uid}"], ["HDEL", "users", email or ""])
     resp.delete_cookie("session", path="/")
     return {"ok": True}
 
